@@ -389,3 +389,94 @@ def test_base_con_pedidos_viejos_sin_tipo_se_actualiza(tmp_path, monkeypatch):
         base.connection.close()
     finally:
         Database._instance, Database._connection = anterior
+
+
+# ===== Pedidos pagados con más de una forma de pago =====
+
+def test_pedido_pagado_en_parte_efectivo_y_parte_transferencia(db):
+    prov = db.get_or_create_proveedor('Mayorista')
+    pid = db.add_pedido(prov, '2026-10-14', 100000.0)
+    assert db.recibir_pedido(pid, 100000.0, 'mixto', [
+        ('efectivo', 40000.0), ('transferencia', 60000.0)]) is True
+    p = db.get_pedido(pid)
+    assert p['estado'] == 'recibido' and p['forma_pago'] == 'mixto'
+    assert p['monto_final'] == 100000.0
+    partes = db.get_pagos_pedido(pid)
+    assert [(x['forma_pago'], x['monto']) for x in partes] == [
+        ('efectivo', 40000.0), ('transferencia', 60000.0)]
+    # En Caja: un gasto por cada parte, con su forma de pago
+    ses = db._get_or_create_caja_sesion_hoy()
+    movs = db.get_caja_movimientos(ses['id'])
+    assert sorted((m['tipo'], m['forma_pago'], m['monto']) for m in movs) == [
+        ('gasto', 'efectivo', 40000.0), ('gasto', 'transferencia', 60000.0)]
+    assert all(m['descripcion'] == 'Pedido - Mayorista' for m in movs)
+
+
+def test_pago_dividido_con_bolsillo_y_efectivo(db):
+    prov = db.get_or_create_proveedor('Arcor')
+    pid = db.add_pedido(prov, '2026-10-14', 50000.0)
+    db.recibir_pedido(pid, 50000.0, 'mixto',
+                      [('efectivo', 20000.0), ('bolsillo', 30000.0)])
+    ses = db._get_or_create_caja_sesion_hoy()
+    tipos = sorted((m['tipo'], m['monto']) for m in db.get_caja_movimientos(ses['id']))
+    assert tipos == [('bolsillo', 30000.0), ('gasto', 20000.0)]
+
+
+def test_las_partes_tienen_que_sumar_el_total(db):
+    prov = db.get_or_create_proveedor('Prov')
+    pid = db.add_pedido(prov, '2026-10-14', 1000.0)
+    with pytest.raises(ValueError):
+        db.recibir_pedido(pid, 1000.0, 'mixto', [('efectivo', 400.0),
+                                                 ('transferencia', 500.0)])
+    with pytest.raises(ValueError):
+        db.recibir_pedido(pid, 1000.0, 'mixto', [('tarjeta', 1000.0)])
+    # nada quedó a medias: el pedido sigue pendiente y sin gastos en caja
+    assert db.get_pedido(pid)['estado'] == 'pendiente'
+    ses = db._get_or_create_caja_sesion_hoy()
+    assert db.get_caja_movimientos(ses['id']) == []
+
+
+def test_pago_dividido_con_una_sola_parte_queda_como_pago_comun(db):
+    prov = db.get_or_create_proveedor('Prov')
+    pid = db.add_pedido(prov, '2026-10-14', 1000.0)
+    db.recibir_pedido(pid, 1000.0, 'mixto', [('transferencia', 1000.0),
+                                             ('efectivo', 0.0)])
+    assert db.get_pedido(pid)['forma_pago'] == 'transferencia'
+
+
+def test_deshacer_un_pago_dividido_saca_todas_las_partes_de_caja(db):
+    prov = db.get_or_create_proveedor('Prov')
+    pid = db.add_pedido(prov, '2026-10-14', 1000.0)
+    db.recibir_pedido(pid, 1000.0, 'mixto', [('efectivo', 300.0),
+                                             ('transferencia', 700.0)])
+    assert db.deshacer_recepcion(pid) is True
+    ses = db._get_or_create_caja_sesion_hoy()
+    assert db.get_caja_movimientos(ses['id']) == []
+    assert db.get_pagos_pedido(pid) == []
+    assert db.get_pedido(pid)['estado'] == 'pendiente'
+    # y se puede volver a pagar
+    db.recibir_pedido(pid, 1000.0, 'efectivo')
+    assert len(db.get_caja_movimientos(ses['id'])) == 1
+
+
+def test_pago_dividido_con_caja_cerrada_no_va_a_caja_ni_se_puede_deshacer_si_quedo(db):
+    prov = db.get_or_create_proveedor('Prov')
+    pid = db.add_pedido(prov, '2026-10-14', 1000.0)
+    ses = db._get_or_create_caja_sesion_hoy()
+    db.cerrar_caja_sesion(ses['id'], 0.0)
+    assert db.recibir_pedido(pid, 1000.0, 'mixto', [('efectivo', 400.0),
+                                                    ('transferencia', 600.0)]) is False
+    assert db.get_caja_movimientos(ses['id']) == []
+    assert len(db.get_pagos_pedido(pid)) == 2        # las partes igual quedan
+
+
+def test_si_una_parte_quedo_en_caja_cerrada_no_se_deshace_nada(db):
+    prov = db.get_or_create_proveedor('Prov')
+    pid = db.add_pedido(prov, '2026-10-14', 1000.0)
+    db.recibir_pedido(pid, 1000.0, 'mixto', [('efectivo', 400.0),
+                                             ('transferencia', 600.0)])
+    ses = db._get_or_create_caja_sesion_hoy()
+    db.cerrar_caja_sesion(ses['id'], 0.0)             # se cierra la caja después
+    assert db.deshacer_recepcion(pid) is False
+    assert db.get_pedido(pid)['estado'] == 'recibido'
+    assert len(db.get_caja_movimientos(ses['id'])) == 2

@@ -9,6 +9,10 @@ class ProductList(ttk.Frame):
         self.all_products = []  # Lista completa de productos
         self._create_widgets()
 
+    def _abrir_carteles(self) -> None:
+        from .carteles_dialog import show_carteles_dialog
+        show_carteles_dialog(self.winfo_toplevel())
+
     def _create_widgets(self):
         # Título de la lista
         title_label = ttk.Label(self, text="Lista de Productos",
@@ -39,6 +43,12 @@ class ProductList(ttk.Frame):
         self.info_label = ttk.Label(search_frame, text="",
                                     font=("Segoe UI", 13), foreground="#566573")
         self.info_label.pack(side='left', padx=(10, 0))
+
+        # Carteles de precio para los estantes
+        self.carteles_button = ttk.Button(
+            search_frame, text="🏷 Carteles de precio", bootstyle="info",
+            command=self._abrir_carteles)
+        self.carteles_button.pack(side='right', padx=(10, 0))
 
         # Configurar estilo
         style = ttk.Style()
@@ -143,7 +153,9 @@ class ProductList(ttk.Frame):
             precio_formateado = f"${product.price:.2f}"
             stock_formateado = f"{int(product.stock)}"
 
-            self.tabla.insert("", END, values=(
+            # El código va como iid: en `values` Tk lo convierte a número y
+            # se pierden los ceros del principio (0076... -> 76...).
+            self.tabla.insert("", END, iid=str(product.barcode), values=(
                 product.barcode,
                 product.name,
                 precio_formateado,

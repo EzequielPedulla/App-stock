@@ -4,7 +4,7 @@ from tkinter import messagebox
 
 from ..utils import formatear_fecha_hora
 from ..security import owner_lock, money, TAPADO
-from .estilos import fix_label_backgrounds
+from .estilos import fix_label_backgrounds, es_compacto
 from .cliente_dialogs import _centrar, parse_monto, confirmar_enter
 
 
@@ -395,8 +395,9 @@ class FiadosForm(ttk.Frame):
                   ).pack(anchor=W, pady=(4, 12))
 
         cols = ("producto", "cantidad", "precio", "subtotal")
-        tabla = ttk.Treeview(main, columns=cols, show="headings", height=7,
-                             selectmode="none")
+        tabla = ttk.Treeview(
+            main, columns=cols, show="headings",
+            height=4 if es_compacto(dialog) else 7, selectmode="none")
         for col, texto, ancho, anchor in (
                 ("producto", "Producto", 380, "w"),
                 ("cantidad", "Cant.", 90, "center"),

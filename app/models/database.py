@@ -139,6 +139,24 @@ class Database:
         ''')
 
         self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS pedidos_pagos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pedido_id INTEGER NOT NULL,
+                forma_pago VARCHAR(20) NOT NULL,
+                monto REAL NOT NULL,
+                movimiento_id INTEGER NULL,
+                FOREIGN KEY (pedido_id) REFERENCES pedidos(id)
+            )
+        ''')
+
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS nombres_cartel (
+                product_id INTEGER PRIMARY KEY,
+                nombre VARCHAR(120) NOT NULL
+            )
+        ''')
+
+        self.cursor.execute('''
             CREATE TABLE IF NOT EXISTS config (
                 key VARCHAR(50) PRIMARY KEY,
                 value TEXT NOT NULL
@@ -179,6 +197,7 @@ class Database:
         self._migrate_add_cliente_id_column()
         self._migrate_add_saldo_inicial_column()
         self._migrate_add_pedidos_servicio_columns()
+        self._migrate_add_producto_archivado()
         self.connection.commit()
 
     def _migrate_add_payment_method_column(self):
@@ -223,6 +242,16 @@ class Database:
             self.cursor.execute(
                 "ALTER TABLE pedidos ADD COLUMN siguiente_id INTEGER NULL")
 
+    def _migrate_add_producto_archivado(self):
+        """Agrega products.archivado: un producto con ventas no se puede
+        borrar de verdad (rompería el historial), se archiva."""
+        self.cursor.execute("PRAGMA table_info(products)")
+        columns = [row[1] for row in self.cursor.fetchall()]
+        if 'archivado' not in columns:
+            self.cursor.execute(
+                "ALTER TABLE products ADD COLUMN archivado INTEGER "
+                "NOT NULL DEFAULT 0")
+
     def _migrate_add_saldo_inicial_column(self):
         """Agrega saldo_inicial a clientes (la deuda que ya tenían anotada en
         el cuaderno de papel cuando se cargaron en la app)."""
@@ -252,7 +281,7 @@ class Database:
             self.connection.commit()
 
     def get_all_products(self):
-        self.cursor.execute('SELECT * FROM products')
+        self.cursor.execute('SELECT * FROM products WHERE archivado = 0')
         rows = self.cursor.fetchall()
         return [Product.from_db_dict(dict(row)) for row in rows]
 
@@ -265,9 +294,24 @@ class Database:
         if commit:
             self.connection.commit()
 
-    def delete_product(self, product_id):
-        self.cursor.execute('DELETE FROM products WHERE id=?', (product_id,))
-        self.connection.commit()
+    def delete_product(self, product_id) -> bool:
+        """Borra el producto. Si ya se vendió (o está en algún pedido de
+        venta) no se puede borrar sin romper el historial: se archiva (deja
+        de aparecer y libera su código de barras). Devuelve True si se
+        borró del todo, False si quedó archivado."""
+        try:
+            self.cursor.execute(
+                'DELETE FROM products WHERE id=?', (product_id,))
+            self.connection.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self.connection.rollback()
+            self.cursor.execute(
+                "UPDATE products SET archivado = 1, "
+                "barcode = barcode || '#borrado' || id WHERE id = ?",
+                (product_id,))
+            self.connection.commit()
+            return False
 
     def get_product_by_id(self, product_id):
         self.cursor.execute(
@@ -828,7 +872,9 @@ class Database:
         """Cálculo general de los días entre `desde` y `hasta` (YYYY-MM-DD,
         ambos incluidos), con la misma lógica que Caja: lo vendido no cuenta
         el fiado sin cobrar y suma lo cobrado de fiados; el resultado es
-        vendido menos gastos (retiros y bolsillo no son gastos del negocio).
+        vendido menos gastos. Los gastos incluyen lo que pagó el dueño de
+        su bolsillo (sale en `bolsillo`, ya incluido en `gastos`); los
+        retiros del dueño no son gastos.
 
         Devuelve {'dias': [...], 'totales': {...}, 'productos': [...]}, con
         todos los días del rango (también los que no tuvieron movimiento)."""
@@ -842,7 +888,8 @@ class Database:
             dias[d.isoformat()] = {
                 'fecha': d.isoformat(), 'efectivo': 0.0,
                 'transferencia': 0.0, 'posnet': 0.0, 'fiado': 0.0,
-                'cobros': 0.0, 'gastos': 0.0, 'retiros': 0.0,
+                'cobros': 0.0, 'gastos': 0.0, 'bolsillo': 0.0,
+                'retiros': 0.0,
                 'ventas': 0, 'total_ventas': 0.0}
             d += timedelta(days=1)
         rango = (desde, hasta)
@@ -884,12 +931,18 @@ class Database:
                 """SELECT cs.fecha AS dia, cm.tipo, SUM(cm.monto) AS total
                    FROM caja_movimientos cm
                    JOIN caja_sesiones cs ON cs.id = cm.sesion_id
-                   WHERE cm.tipo IN ('cobro', 'gasto', 'retiro')
+                   WHERE cm.tipo IN ('cobro', 'gasto', 'retiro', 'bolsillo')
                      AND cs.fecha BETWEEN ? AND ?
                    GROUP BY cs.fecha, cm.tipo""", rango):
-            clave = {'cobro': 'cobros', 'gasto': 'gastos',
-                     'retiro': 'retiros'}[r['tipo']]
-            if r['dia'] in dias:
+            if r['dia'] not in dias:
+                continue
+            if r['tipo'] == 'bolsillo':
+                # gasto pagado por el dueño: cuenta como gasto del negocio
+                dias[r['dia']]['bolsillo'] += float(r['total'])
+                dias[r['dia']]['gastos'] += float(r['total'])
+            else:
+                clave = {'cobro': 'cobros', 'gasto': 'gastos',
+                         'retiro': 'retiros'}[r['tipo']]
                 dias[r['dia']][clave] += float(r['total'])
 
         lista = []
@@ -901,7 +954,7 @@ class Database:
             lista.append(x)
 
         claves = ('efectivo', 'transferencia', 'posnet', 'fiado', 'cobros',
-                  'gastos', 'retiros', 'ventas', 'total_ventas', 'vendido',
+                  'gastos', 'bolsillo', 'retiros', 'ventas', 'total_ventas', 'vendido',
                   'resultado')
         totales = {k: sum(x[k] for x in lista) for k in claves}
         totales['ticket_promedio'] = (
@@ -917,12 +970,158 @@ class Database:
                FROM sale_details sd
                JOIN products p ON p.id = sd.product_id
                JOIN sales s ON s.id = sd.sale_id
-               WHERE s.status = 'active'
+               WHERE s.status = 'active' AND p.barcode NOT LIKE 'VAR%'
                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
                GROUP BY p.id, p.name
                ORDER BY cantidad DESC, monto DESC
-               LIMIT 10""", rango)
-        return {'dias': lista, 'totales': totales, 'productos': productos}
+               LIMIT 20""", rango)
+        # Lo vendido como "Varios" (sin producto cargado) no se puede
+        # ranquear: se informa aparte, con su peso en el total vendido.
+        detalle = self.execute_query(
+            """SELECT
+                 COALESCE(SUM(sd.quantity * sd.unit_price), 0) AS total,
+                 COALESCE(SUM(CASE WHEN p.barcode LIKE 'VAR%'
+                              THEN sd.quantity * sd.unit_price END), 0) AS varios
+               FROM sale_details sd
+               JOIN products p ON p.id = sd.product_id
+               JOIN sales s ON s.id = sd.sale_id
+               WHERE s.status = 'active'
+                 AND substr(s.date, 1, 10) BETWEEN ? AND ?""", rango)[0]
+        return {'dias': lista, 'totales': totales, 'productos': productos,
+                'detalle_total': float(detalle['total']),
+                'varios': float(detalle['varios'])}
+
+    @staticmethod
+    def _mes_atras(d):
+        """La misma fecha un mes antes (si ese mes no tiene ese día, el
+        último: 31/03 -> 28/02)."""
+        from datetime import date
+        mes = d.month - 1 or 12
+        anio = d.year - (1 if d.month == 1 else 0)
+        return date(anio, mes, min(d.day, calendar.monthrange(anio, mes)[1]))
+
+    def get_analisis_periodo(self, desde: str, hasta: str,
+                             comparar: str = 'anterior') -> dict:
+        """Datos para decidir: el período elegido, otro período con el que
+        compararlo, el promedio por día de la semana (por hora abierta) y
+        las horas del día en que más y menos se vende.
+
+        `comparar`: 'anterior' (los mismos días de largo justo antes),
+        'mes_anterior' (el mismo tramo del mes anterior) o
+        'semana_anterior' (el mismo tramo una semana antes). Si el período
+        de comparación empieza antes de que hubiera datos, viene
+        `anterior_completo` en False (la comparación no es confiable)."""
+        from datetime import date, timedelta
+        actual = self.get_resumen_periodo(desde, hasta)
+        d1, d2 = date.fromisoformat(desde), date.fromisoformat(hasta)
+        n = (d2 - d1).days + 1
+        if comparar == 'semana_anterior':
+            ant_desde, ant_hasta = d1 - timedelta(days=7), d2 - timedelta(days=7)
+        elif comparar == 'mes_anterior':
+            ant_desde, ant_hasta = self._mes_atras(d1), self._mes_atras(d2)
+        else:
+            ant_hasta = d1 - timedelta(days=1)
+            ant_desde = ant_hasta - timedelta(days=n - 1)
+        anterior = self.get_resumen_periodo(
+            ant_desde.isoformat(), ant_hasta.isoformat())['totales']
+        primer = self.execute_query(
+            "SELECT MIN(substr(date, 1, 10)) AS d FROM sales "
+            "WHERE status = 'active'")[0]['d']
+        anterior_completo = bool(primer) and ant_desde.isoformat() >= primer
+
+        # Ventas por día y por hora (para saber cuándo estuvo abierto el
+        # local: de la primera a la última venta de cada día)
+        filas = self.execute_query(
+            """SELECT substr(date, 1, 10) AS dia,
+                      CAST(substr(date, 12, 2) AS INTEGER) AS hora,
+                      COUNT(*) AS n, SUM(total) AS t
+               FROM sales
+               WHERE status = 'active'
+                 AND substr(date, 1, 10) BETWEEN ? AND ?
+               GROUP BY dia, hora""", (desde, hasta))
+        rango = {}
+        for f in filas:
+            lo, hi = rango.get(f['dia'], (f['hora'], f['hora']))
+            rango[f['dia']] = (min(lo, f['hora']), max(hi, f['hora']))
+
+        semana = {i: {'dias': 0, 'ventas': 0, 'total': 0.0, 'horas': 0,
+                      'dias_con_ventas': 0} for i in range(7)}
+        for d in actual['dias']:
+            w = date.fromisoformat(d['fecha']).weekday()
+            semana[w]['dias'] += 1
+            semana[w]['ventas'] += d['ventas']
+            semana[w]['total'] += d['total_ventas']
+            if d['fecha'] in rango:
+                lo, hi = rango[d['fecha']]
+                semana[w]['horas'] += hi - lo + 1
+                semana[w]['dias_con_ventas'] += 1
+
+        # Cada hora se promedia solo entre los días en que el local estaba
+        # abierto a esa hora (así un domingo cerrado a la tarde no cuenta
+        # como "tarde floja").
+        por_hora = {}
+        for f in filas:
+            h = por_hora.setdefault(f['hora'], {
+                'hora': f['hora'], 'ventas': 0, 'total': 0.0,
+                'dias_abierto': 0})
+            h['ventas'] += int(f['n'])
+            h['total'] += float(f['t'])
+        for h in por_hora.values():
+            h['dias_abierto'] = sum(
+                1 for lo, hi in rango.values() if lo <= h['hora'] <= hi)
+        for hora in range(24):               # horas abiertas sin ninguna venta
+            dias_ab = sum(1 for lo, hi in rango.values() if lo <= hora <= hi)
+            if hora not in por_hora and dias_ab:
+                por_hora[hora] = {'hora': hora, 'ventas': 0, 'total': 0.0,
+                                  'dias_abierto': dias_ab}
+        horas = []
+        for h in por_hora.values():
+            dias_ab = max(h['dias_abierto'], 1)
+            h['promedio'] = h['total'] / dias_ab
+            h['ventas_por_dia'] = h['ventas'] / dias_ab
+            horas.append(h)
+        horas.sort(key=lambda h: -h['promedio'])
+        return {'actual': actual, 'anterior': anterior, 'semana': semana,
+                'horas': horas, 'dias': n,
+                'comparar': comparar,
+                'anterior_desde': ant_desde.isoformat(),
+                'anterior_hasta': ant_hasta.isoformat(),
+                'anterior_completo': anterior_completo}
+
+    # ===== Carteles de precio =====
+
+    def get_nombres_cartel(self) -> dict:
+        """{id de producto: nombre elegido para el cartel}. Es el nombre que
+        se imprime en el estante (más legible que el del inventario)."""
+        return {r['product_id']: r['nombre'] for r in self.execute_query(
+            "SELECT product_id, nombre FROM nombres_cartel")}
+
+    def set_nombre_cartel(self, product_id: int, nombre: str) -> None:
+        """Guarda el nombre para el cartel de un producto; vacío lo borra
+        (vuelve a usarse el nombre automático)."""
+        nombre = (nombre or '').strip()
+        if not nombre:
+            self.cursor.execute(
+                "DELETE FROM nombres_cartel WHERE product_id = ?",
+                (product_id,))
+        else:
+            self.cursor.execute(
+                "INSERT INTO nombres_cartel (product_id, nombre) VALUES (?, ?) "
+                "ON CONFLICT(product_id) DO UPDATE SET nombre = excluded.nombre",
+                (product_id, nombre))
+        self.connection.commit()
+
+    def buscar_productos(self, texto: str, limite: int = 200) -> list:
+        """Productos cuyo nombre o código contiene el texto (sin importar
+        tildes ni mayúsculas); no incluye los artículos 'Varios'."""
+        texto = _normalizar((texto or '').strip())
+        like = f"%{texto}%"
+        rows = self.execute_query(
+            """SELECT id, barcode, name, price FROM products
+               WHERE barcode NOT LIKE 'VAR%' AND archivado = 0
+                 AND (norm(name) LIKE ? OR barcode LIKE ?)
+               ORDER BY name LIMIT ?""", (like, like, limite))
+        return rows
 
     # ===== Pedidos a proveedores =====
 
@@ -1026,8 +1225,36 @@ class Database:
         self.connection.commit()
         return True
 
+    def get_pagos_pedido(self, pedido_id: int) -> list:
+        """Las partes con que se pagó un pedido (forma de pago y monto). Los
+        pedidos recibidos antes del pago dividido no tienen partes."""
+        return self.execute_query(
+            "SELECT forma_pago, monto FROM pedidos_pagos WHERE pedido_id = ? "
+            "ORDER BY id", (pedido_id,))
+
+    @staticmethod
+    def _partes_de_pago(monto_final: float, forma_pago: str, pagos) -> list:
+        """Lista [(forma, monto)] del pago. Con `pagos` (pago dividido) las
+        partes tienen que sumar el total; sin él, todo va con `forma_pago`."""
+        validas = ('efectivo', 'transferencia', 'bolsillo')
+        if not pagos:
+            if forma_pago not in validas:
+                raise ValueError(f"Forma de pago inválida: {forma_pago}")
+            return [(forma_pago, float(monto_final))]
+        partes = []
+        for forma, monto in pagos:
+            if forma not in validas:
+                raise ValueError(f"Forma de pago inválida: {forma}")
+            if float(monto) < 0:
+                raise ValueError("Los montos no pueden ser negativos")
+            if float(monto) > 0:
+                partes.append((forma, float(monto)))
+        if not partes or abs(sum(m for _, m in partes) - monto_final) > 0.01:
+            raise ValueError("Las partes del pago no suman el total")
+        return partes
+
     def recibir_pedido(self, pedido_id: int, monto_final: float,
-                       forma_pago: str):
+                       forma_pago: str, pagos=None):
         """Confirma que llegó un pedido: guarda lo realmente pagado y cómo,
         y lo anota como gasto en la Caja de hoy (si sigue abierta).
         Devuelve True si quedó anotado en Caja, False si la caja de hoy ya
@@ -1036,31 +1263,49 @@ class Database:
 
         `forma_pago` puede ser 'efectivo', 'transferencia' o 'bolsillo' (lo
         pagó el dueño de su bolsillo): en ese caso en Caja queda como
-        "pago de bolsillo", que no mueve el efectivo del cajón ni cuenta
-        como gasto del negocio (igual que el bolsillo de Caja)."""
+        "pago de bolsillo", que SÍ cuenta como gasto del negocio pero no
+        mueve el efectivo del cajón (la plata la puso el dueño).
+
+        Para pagar una parte de cada forma (ej. 20.000 en efectivo y el
+        resto por transferencia) se pasa `pagos`, una lista de
+        (forma, monto) que suma `monto_final`: cada parte queda como su
+        propio movimiento en Caja y el pedido figura como 'mixto'."""
         pedido = self.get_pedido(pedido_id)
         if not pedido or pedido['estado'] != 'pendiente':
             return None
+        partes = self._partes_de_pago(monto_final, forma_pago, pagos)
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         sesion = self._get_or_create_caja_sesion_hoy()
-        movimiento_id = None
-        if not sesion['cerrada']:
-            de_bolsillo = forma_pago == 'bolsillo'
+        abierta = not sesion['cerrada']
+        descripcion = (f"{'Pago' if pedido['tipo'] == 'servicio' else 'Pedido'}"
+                       f" - {pedido['proveedor']}")
+        primer_movimiento = None
+        for forma, monto in partes:
+            movimiento_id = None
+            if abierta:
+                de_bolsillo = forma == 'bolsillo'
+                self.cursor.execute(
+                    """INSERT INTO caja_movimientos
+                       (sesion_id, tipo, descripcion, monto, fecha, forma_pago)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (sesion['id'], 'bolsillo' if de_bolsillo else 'gasto',
+                     descripcion, monto, now,
+                     'efectivo' if de_bolsillo else forma))
+                movimiento_id = self.cursor.lastrowid
+                if primer_movimiento is None:
+                    primer_movimiento = movimiento_id
             self.cursor.execute(
-                """INSERT INTO caja_movimientos
-                   (sesion_id, tipo, descripcion, monto, fecha, forma_pago)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (sesion['id'], 'bolsillo' if de_bolsillo else 'gasto',
-                 f"{'Pago' if pedido['tipo'] == 'servicio' else 'Pedido'}"
-                 f" - {pedido['proveedor']}", monto_final, now,
-                 'efectivo' if de_bolsillo else forma_pago))
-            movimiento_id = self.cursor.lastrowid
+                """INSERT INTO pedidos_pagos
+                   (pedido_id, forma_pago, monto, movimiento_id)
+                   VALUES (?, ?, ?, ?)""",
+                (pedido_id, forma, monto, movimiento_id))
+        forma_guardada = partes[0][0] if len(partes) == 1 else 'mixto'
         self.cursor.execute(
             """UPDATE pedidos
                SET estado = 'recibido', monto_final = ?, forma_pago = ?,
                    fecha_recibido = ?, movimiento_id = ?
                WHERE id = ?""",
-            (monto_final, forma_pago, now, movimiento_id, pedido_id))
+            (monto_final, forma_guardada, now, primer_movimiento, pedido_id))
         # Si se repite (ej. la luz todos los meses), queda cargado el
         # siguiente, con lo que se pagó esta vez como monto aproximado.
         if pedido['repetir'] in ('semanal', 'mensual'):
@@ -1074,25 +1319,33 @@ class Database:
                 "UPDATE pedidos SET siguiente_id = ? WHERE id = ?",
                 (siguiente, pedido_id))
         self.connection.commit()
-        return movimiento_id is not None
+        return abierta
 
     def deshacer_recepcion(self, pedido_id: int) -> bool:
         """Vuelve un pedido recibido a pendiente (por si se confirmó por
-        error) y saca su gasto de Caja. Si ese gasto quedó en una caja ya
-        cerrada no se puede deshacer: devuelve False."""
+        error) y saca sus gastos de Caja (uno por cada parte del pago). Si
+        alguno quedó en una caja ya cerrada no se puede deshacer: devuelve
+        False y no cambia nada."""
         pedido = self.get_pedido(pedido_id)
         if not pedido or pedido['estado'] != 'recibido':
             return False
-        if pedido['movimiento_id'] is not None:
+        movimientos = {r['movimiento_id'] for r in self.execute_query(
+            "SELECT movimiento_id FROM pedidos_pagos WHERE pedido_id = ? "
+            "AND movimiento_id IS NOT NULL", (pedido_id,))}
+        if pedido['movimiento_id'] is not None:       # pedidos viejos
+            movimientos.add(pedido['movimiento_id'])
+        for mid in movimientos:
             cerrada = self.execute_query(
                 """SELECT cs.cerrada FROM caja_movimientos cm
                    JOIN caja_sesiones cs ON cs.id = cm.sesion_id
-                   WHERE cm.id = ?""", (pedido['movimiento_id'],))
+                   WHERE cm.id = ?""", (mid,))
             if cerrada and cerrada[0]['cerrada']:
                 return False
+        for mid in movimientos:
             self.cursor.execute(
-                "DELETE FROM caja_movimientos WHERE id = ?",
-                (pedido['movimiento_id'],))
+                "DELETE FROM caja_movimientos WHERE id = ?", (mid,))
+        self.cursor.execute(
+            "DELETE FROM pedidos_pagos WHERE pedido_id = ?", (pedido_id,))
         # El siguiente que se había creado solo se saca (si sigue pendiente)
         if pedido['siguiente_id']:
             self.cursor.execute(

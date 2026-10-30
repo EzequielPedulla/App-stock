@@ -6,6 +6,9 @@ import tkinter as tk
 
 from ..utils import formatear_fecha_hora
 from ..security import owner_lock, money
+from ..services.indicadores import (
+    calcular_indicadores, dias_de_la_semana, horas_fuertes, horas_flojas,
+    top_productos)
 from .owner_dialogs import ensure_unlocked
 from .cliente_dialogs import show_cliente_picker
 
@@ -16,6 +19,22 @@ METODO_PAGO_LABELS = {
     'fiado': 'Fiado',
     'mixto': 'Mixto',
 }
+
+
+def pesos(valor: float) -> str:
+    """Pesos enteros con punto de miles ($185.017), o tapado si el modo
+    dueño está bloqueado. Para promedios y totales del resumen por período:
+    los centavos no aportan nada ahí."""
+    if not owner_lock.unlocked:
+        return money(0)
+    return "$" + f"{round(valor):,}".replace(",", ".")
+
+
+def cantidad(valor: float) -> str:
+    """Cantidad promedio redondeada (57, no 56,6); '<1' si es menos de 1."""
+    if valor <= 0:
+        return "0"
+    return "<1" if round(valor) == 0 else str(round(valor))
 
 
 class ReportForm(ttk.Frame):
@@ -101,58 +120,198 @@ class ReportForm(ttk.Frame):
                             bootstyle=estilo)
             lbl.pack(anchor=W)
             self.periodo_labels[clave] = lbl
-        self.periodo_ticket_label = ttk.Label(
-            card, text="", font=("Segoe UI", 15), foreground="#2c3e50")
-        self.periodo_detalle_label = ttk.Label(
-            card, text="", font=("Segoe UI", 15), justify=LEFT,
-            foreground="#2c3e50")
-        self.periodo_detalle_label.pack(anchor=W, pady=(4, 0))
-        self.periodo_ticket_label.pack(anchor=W, pady=(2, 10))
+        # Por defecto solo se ven los 4 números principales; el resto
+        # (cómo se cobró, fiados, día por día, productos) se abre con el
+        # botón, para no llenar la pantalla de información.
+        self._periodo_detalle_abierto = False
+        self._tabs_iniciadas = False
+        self.periodo_toggle = ttk.Button(
+            card, text="▼ Ver más detalle", bootstyle="secondary-outline",
+            command=self._toggle_detalle_periodo)
+        self.periodo_toggle.pack(anchor=W, pady=(0, 6))
+        self.periodo_detalle_frame = ttk.Frame(card, bootstyle="light")
 
-        # --- tablas: día por día y productos del período ---
-        tablas = ttk.Frame(card, bootstyle="light")
-        tablas.pack(fill=X)
+        # --- detalle en pestañas: cada una responde una pregunta ---
+        # Un botón por sección; se ve una sola a la vez (el alto se adapta
+        # a lo que tiene cada una).
+        estilo = ttk.Style()
+        estilo.configure("Compacto.Treeview", rowheight=34,
+                         font=("Segoe UI", 14))
+        estilo.configure("Compacto.Treeview.Heading",
+                         font=("Segoe UI", 14, "bold"))
+        barra_tabs = ttk.Frame(self.periodo_detalle_frame, bootstyle="light")
+        barra_tabs.pack(fill=X, pady=(4, 8))
+        self._contenedor_tabs = ttk.Frame(self.periodo_detalle_frame)
+        self._contenedor_tabs.pack(fill=X)
+        self._tabs = {}
 
-        izq = ttk.Frame(tablas, bootstyle="light")
-        izq.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 12))
-        ttk.Label(izq, text="Día por día", font=("Segoe UI", 18, "bold"),
-                  foreground="#2c3e50").pack(anchor=W, pady=(0, 6))
+        def nueva_tab(clave, texto):
+            boton = ttk.Button(barra_tabs, text=texto, bootstyle="secondary",
+                               command=lambda c=clave: self._mostrar_tab(c))
+            boton.pack(side=LEFT, padx=(0, 6))
+            marco = ttk.Frame(self._contenedor_tabs, padding=14)
+            self._tabs[clave] = (boton, marco)
+            return marco
+
+        # Pestaña 1: cómo viene el negocio (con comparación)
+        tab_res = nueva_tab('resumen', "📊 Resumen")
+        fila_comparar = ttk.Frame(tab_res)
+        fila_comparar.grid(row=0, column=0, columnspan=3, sticky=W,
+                           pady=(0, 4))
+        ttk.Label(fila_comparar, text="Comparar con:",
+                  font=("Segoe UI", 14, "bold")).pack(side=LEFT, padx=(0, 8))
+        self._modos_comparar = {
+            "Los días anteriores": 'anterior',
+            "Mismo tramo del mes anterior": 'mes_anterior',
+            "La semana anterior": 'semana_anterior'}
+        self.comparar_combo = ttk.Combobox(
+            fila_comparar, values=list(self._modos_comparar),
+            state="readonly", width=28, font=("Segoe UI", 14))
+        self.comparar_combo.set("Los días anteriores")
+        self.comparar_combo.pack(side=LEFT)
+        self.comparar_combo.bind(
+            '<<ComboboxSelected>>', lambda e: self._actualizar_periodo())
+        self._comparacion_incompleta = False
+        self.periodo_comparacion_label = ttk.Label(
+            tab_res, text="", font=("Segoe UI", 13), foreground="#566573",
+            wraplength=800)
+        self.periodo_comparacion_label.grid(
+            row=1, column=0, columnspan=3, sticky=W, pady=(0, 8))
+        self.kpi = {}
+        for fila, (clave, titulo) in enumerate((
+                ('ventas_por_dia', "Vendés por día (promedio)"),
+                ('cant_por_dia', "Cantidad de ventas por día"),
+                ('ticket', "Ticket promedio (lo que gasta cada cliente)"),
+                ('margen', "Te queda de cada $100 vendidos"),
+                ('gastos_pct', "Gastos sobre lo vendido"),
+                ('retiros', "Retiros del dueño sobre lo que quedó"),
+                ('fiado', "Fiado pendiente de cobro"),
+                ('mix', "Cómo te pagan"),
+        ), start=2):
+            ttk.Label(tab_res, text=titulo, font=("Segoe UI", 14),
+                      wraplength=270).grid(
+                row=fila, column=0, sticky=W, padx=(0, 12), pady=4)
+            valor = ttk.Label(tab_res, text="—", font=("Segoe UI", 16, "bold"),
+                              foreground="#2c3e50", wraplength=330)
+            valor.grid(row=fila, column=1, sticky=W, padx=(0, 12), pady=4)
+            var = ttk.Label(tab_res, text="", font=("Segoe UI", 12),
+                            wraplength=250)
+            var.grid(row=fila, column=2, sticky=W, pady=4)
+            self.kpi[clave] = (valor, var)
+
+        # Pestaña 2: cuándo se vende (qué días y a qué hora)
+        tab_cuando = nueva_tab('cuando', "🕒 Cuándo se vende")
+        ttk.Label(tab_cuando, text="Cómo vende cada día de la semana",
+                  font=("Segoe UI", 16, "bold"), foreground="#2c3e50"
+                  ).pack(anchor=W, pady=(0, 2))
+        ttk.Label(tab_cuando,
+                  text="Se compara lo vendido por hora abierta (de la primera "
+                       "a la última venta del día), así un día que abre menos "
+                       "horas no parece flojo.",
+                  font=("Segoe UI", 13), foreground="#566573", wraplength=800
+                  ).pack(anchor=W, pady=(0, 6))
+        self.semana_tree = ttk.Treeview(
+            tab_cuando, columns=("dia", "promedio", "horas", "hora", "vs"),
+            show="headings", height=7, style="Compacto.Treeview")
+        for col, texto, ancho, anchor in (
+                ("dia", "Día", 230, "w"), ("promedio", "Vende por día", 140, "center"),
+                ("horas", "Horas abierto", 120, "center"),
+                ("hora", "Vende por hora", 150, "center"),
+                ("vs", "Contra el promedio", 150, "center")):
+            self.semana_tree.heading(col, text=texto, anchor="center")
+            self.semana_tree.column(col, width=ancho, anchor=anchor)
+        self.semana_tree.pack(fill=X)
+        self.semana_tree.tag_configure('mejor', foreground='#1e8449')
+        self.semana_tree.tag_configure('peor', foreground='#c0392b')
+
+        def tabla_horas(titulo, color):
+            ttk.Label(tab_cuando, text=titulo, font=("Segoe UI", 16, "bold"),
+                      foreground=color).pack(anchor=W, pady=(12, 4))
+            arbol = ttk.Treeview(
+                tab_cuando, columns=("franja", "dia", "ventas", "pct"),
+                show="headings", height=5, style="Compacto.Treeview")
+            for col, texto, ancho in (("franja", "Franja horaria", 190),
+                                      ("dia", "Vende por día", 170),
+                                      ("ventas", "Ventas por día", 150),
+                                      ("pct", "Del total", 110)):
+                arbol.heading(col, text=texto, anchor="center")
+                arbol.column(col, width=ancho, anchor="center")
+            arbol.pack(fill=X)
+            return arbol
+        self.horas_tree = tabla_horas("Horas en que más se vende", "#1e8449")
+        self.horas_flojas_tree = tabla_horas(
+            "Horas en que menos se vende (con el local abierto)", "#c0392b")
+
+        # Pestaña 3: qué se vende (los 20 más vendidos)
+        tab_prod = nueva_tab('top', "🛒 Top 20")
+        fila_top = ttk.Frame(tab_prod)
+        fila_top.pack(fill=X)
+        self.periodo_prod_tree = ttk.Treeview(
+            fila_top, columns=("puesto", "producto", "unidades", "monto", "pct"),
+            show="headings", height=10, style="Compacto.Treeview")
+        for col, texto, ancho, anchor in (
+                ("puesto", "#", 50, "center"), ("producto", "Producto", 330, "w"),
+                ("unidades", "Unidades", 110, "center"),
+                ("monto", "Total", 140, "center"), ("pct", "Del total", 100, "center")):
+            self.periodo_prod_tree.heading(col, text=texto, anchor="center")
+            self.periodo_prod_tree.column(col, width=ancho, anchor=anchor)
+        sb_prod = ttk.Scrollbar(fila_top, orient=VERTICAL,
+                                command=self.periodo_prod_tree.yview)
+        self.periodo_prod_tree.configure(yscrollcommand=sb_prod.set)
+        self.periodo_prod_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        sb_prod.pack(side=LEFT, fill=Y)
+        self.periodo_varios_label = ttk.Label(
+            tab_prod, text="", font=("Segoe UI", 13), foreground="#566573",
+            wraplength=800)
+        self.periodo_varios_label.pack(anchor=W, pady=(8, 0))
+
+        # Pestaña 4: día por día
+        tab_dias = nueva_tab('dias', "📅 Día por día")
         cols = ("fecha", "ventas", "vendido", "gastos", "resultado")
         self.periodo_dias_tree = ttk.Treeview(
-            izq, columns=cols, show="headings", height=7)
-        for col, texto, ancho in (("fecha", "Fecha", 130),
-                                  ("ventas", "Ventas", 90),
-                                  ("vendido", "Vendido", 140),
-                                  ("gastos", "Gastos", 130),
-                                  ("resultado", "Resultado", 150)):
+            tab_dias, columns=cols, show="headings", height=8,
+            style="Compacto.Treeview")
+        for col, texto, ancho in (("fecha", "Fecha", 140),
+                                  ("ventas", "Ventas", 100),
+                                  ("vendido", "Vendido", 160),
+                                  ("gastos", "Gastos", 150),
+                                  ("resultado", "Resultado", 160)):
             self.periodo_dias_tree.heading(col, text=texto, anchor="center")
             self.periodo_dias_tree.column(col, width=ancho, anchor="center")
-        sb = ttk.Scrollbar(izq, orient=VERTICAL,
+        sb = ttk.Scrollbar(tab_dias, orient=VERTICAL,
                            command=self.periodo_dias_tree.yview)
         self.periodo_dias_tree.configure(yscrollcommand=sb.set)
         self.periodo_dias_tree.pack(side=LEFT, fill=BOTH, expand=True)
         sb.pack(side=LEFT, fill=Y)
-
-        der = ttk.Frame(tablas, bootstyle="light")
-        der.pack(side=LEFT, fill=BOTH, expand=True)
-        ttk.Label(der, text="Productos más vendidos",
-                  font=("Segoe UI", 18, "bold"), foreground="#2c3e50"
-                  ).pack(anchor=W, pady=(0, 6))
-        self.periodo_prod_tree = ttk.Treeview(
-            der, columns=("producto", "cantidad"), show="headings", height=7)
-        self.periodo_prod_tree.heading("producto", text="Producto",
-                                       anchor="center")
-        self.periodo_prod_tree.heading("cantidad", text="Unidades",
-                                       anchor="center")
-        self.periodo_prod_tree.column("producto", width=260, anchor="w")
-        self.periodo_prod_tree.column("cantidad", width=110, anchor="center")
-        self.periodo_prod_tree.pack(fill=BOTH, expand=True)
         self.periodo_dias_tree.tag_configure('cero', foreground='#7f8c8d')
 
         self._periodo_bloqueado = False
         self._set_atajo_periodo('mes')
         for var in (self._desde_var, self._hasta_var):
             var.trace_add('write', lambda *a: self._actualizar_periodo())
+
+    def _mostrar_tab(self, clave: str) -> None:
+        """Muestra una sola sección del detalle y resalta su botón."""
+        for k, (boton, marco) in self._tabs.items():
+            if k == clave:
+                marco.pack(fill=X)
+                boton.configure(bootstyle="primary")
+            else:
+                marco.pack_forget()
+                boton.configure(bootstyle="secondary")
+
+    def _toggle_detalle_periodo(self) -> None:
+        """Muestra u oculta el detalle del resumen por período."""
+        self._periodo_detalle_abierto = not self._periodo_detalle_abierto
+        if self._periodo_detalle_abierto:
+            self.periodo_detalle_frame.pack(fill=X, after=self.periodo_toggle)
+            self.periodo_toggle.configure(text="▲ Ocultar detalle")
+            if not self._tabs_iniciadas:
+                self._tabs_iniciadas = True
+                self._mostrar_tab('resumen')
+        else:
+            self.periodo_detalle_frame.pack_forget()
+            self.periodo_toggle.configure(text="▼ Ver más detalle")
 
     def _fechas_periodo(self):
         """(desde, hasta) como date, o None si alguna no es válida."""
@@ -191,9 +350,6 @@ class ReportForm(ttk.Frame):
         if getattr(self, '_periodo_pausa', False) or not self.report_controller:
             return
         fechas = self._fechas_periodo()
-        for tree in (self.periodo_dias_tree, self.periodo_prod_tree):
-            for i in tree.get_children():
-                tree.delete(i)
         if fechas is None:
             self.periodo_aviso.configure(text="Fecha inválida (usá DD/MM/AAAA)")
             return
@@ -204,56 +360,171 @@ class ReportForm(ttk.Frame):
             return
         self.periodo_aviso.configure(text="")
 
-        r = self.report_controller.get_resumen_periodo(
-            d1.isoformat(), d2.isoformat())
+        analisis = self.report_controller.get_analisis_periodo(
+            d1.isoformat(), d2.isoformat(),
+            self._modos_comparar.get(self.comparar_combo.get(), 'anterior'))
+        r = analisis['actual']
         t = r['totales']
-        self.periodo_labels['vendido'].configure(text=money(t['vendido']))
-        self.periodo_labels['gastos'].configure(text=money(t['gastos']))
+        self.periodo_labels['vendido'].configure(text=pesos(t['vendido']))
+        self.periodo_labels['gastos'].configure(text=pesos(t['gastos']))
         self.periodo_labels['resultado'].configure(
-            text=money(t['resultado']),
+            text=pesos(t['resultado']),
             bootstyle=("success" if t['resultado'] >= 0 else "danger")
             if owner_lock.unlocked else "secondary")
         self.periodo_labels['ventas'].configure(text=str(int(t['ventas'])))
-        self.periodo_detalle_label.configure(
-            text=f"Efectivo {money(t['efectivo'])}  ·  "
-                 f"Transferencia {money(t['transferencia'])}  ·  "
-                 f"Posnet {money(t['posnet'])}  ·  "
-                 f"Cobros de fiados {money(t['cobros'])}\n"
-                 f"Fiado otorgado {money(t['fiado'])}  ·  "
-                 f"Fiado pendiente (total hoy) {money(t['fiado_pendiente'])}  ·  "
-                 f"Retiros {money(t['retiros'])}")
-        dias_txt = "1 día" if t['dias'] == 1 else f"{t['dias']} días"
-        extra = ""
-        if owner_lock.unlocked:
-            con_ventas = [x for x in r['dias'] if x['vendido'] > 0]
-            if len(con_ventas) >= 2:
-                mejor = max(con_ventas, key=lambda x: x['vendido'])
-                peor = min(con_ventas, key=lambda x: x['vendido'])
-                extra = (f"  ·  Mejor día: {self._texto_dia(mejor['fecha'])} "
-                         f"({money(mejor['vendido'])})  ·  Peor día: "
-                         f"{self._texto_dia(peor['fecha'])} "
-                         f"({money(peor['vendido'])})")
-        self.periodo_ticket_label.configure(
-            text=f"Período de {dias_txt}  ·  Ticket promedio "
-                 f"{money(t['ticket_promedio'])}{extra}")
+        self._llenar_indicadores(analisis)
+        self._llenar_cuando(analisis)
+        self._llenar_top(r)
+        self._llenar_dias(r)
 
-        for x in r['dias']:
+    # ----- pestañas del detalle -----
+
+    @staticmethod
+    def _txt_pct(valor, decimales: int = 0) -> str:
+        if not owner_lock.unlocked:
+            return "••"
+        return "—" if valor is None else f"{valor:.{decimales}f}%"
+
+    @staticmethod
+    def _txt_variacion(var, bueno_si_sube: bool, puntos: bool = False):
+        """('▲ +12% contra el período anterior', color). Verde si el cambio
+        es bueno para el negocio, rojo si es malo."""
+        if not owner_lock.unlocked:
+            return "", "#566573"
+        if var is None:
+            return ("sin datos completos para comparar"
+                    if getattr(ReportForm, '_incompleta', False)
+                    else "sin período anterior para comparar"), "#7b8794"
+        if abs(var) < 0.5:
+            return "= igual que el período anterior", "#566573"
+        sube = var > 0
+        bueno = sube == bueno_si_sube
+        unidad = " puntos" if puntos else "%"
+        return (f"{'▲' if sube else '▼'} {var:+.0f}{unidad} contra el "
+                "período anterior", "#1e8449" if bueno else "#c0392b")
+
+    def _llenar_indicadores(self, analisis: dict) -> None:
+        k = calcular_indicadores(analisis)
+        dias = analisis['dias']
+        ReportForm._incompleta = not analisis['anterior_completo']
+
+        def fecha(iso):
+            return datetime.strptime(iso, '%Y-%m-%d').strftime('%d/%m')
+        texto = (f"Período de {dias} {'día' if dias == 1 else 'días'}; se "
+                 f"compara con el {fecha(analisis['anterior_desde'])} al "
+                 f"{fecha(analisis['anterior_hasta'])}.")
+        if not analisis['anterior_completo']:
+            texto += ("  ⚠ Ese período empieza antes de que hubiera datos "
+                      "cargados: la comparación no es confiable, por eso no "
+                      "se muestra.")
+        self.periodo_comparacion_label.configure(
+            text=texto,
+            foreground="#c0392b" if not analisis['anterior_completo']
+            else "#566573")
+
+        def poner(clave, texto, var=None, bueno=True, puntos=False):
+            valor, lbl = self.kpi[clave]
+            valor.configure(text=texto)
+            if var is False:
+                txt, color = "", "#566573"
+            else:
+                txt, color = self._txt_variacion(var, bueno, puntos)
+            lbl.configure(text=txt, foreground=color)
+
+        v, c = k['ventas_por_dia']
+        poner('ventas_por_dia', pesos(v), c)
+        v, c = k['cant_por_dia']
+        poner('cant_por_dia', cantidad(v), c)
+        v, c = k['ticket']
+        poner('ticket', pesos(v), c)
+        v, c = k['margen']
+        poner('margen', ("••" if not owner_lock.unlocked else
+                         "—" if v is None else f"${v:.0f} de cada $100"),
+              c, True, puntos=True)
+        v, c = k['gastos_pct']
+        poner('gastos_pct', self._txt_pct(v), c, False, puntos=True)
+        v, _ = k['retiros_vs_resultado']
+        alerta = owner_lock.unlocked and v is not None and v > 100
+        poner('retiros',
+              ("••" if not owner_lock.unlocked else "—" if v is None
+               else f"{v:.0f}%" + ("  ⚠ retiró más de lo que quedó"
+                                   if alerta else "")),
+              False)
+        valor_ret, _l = self.kpi['retiros']
+        valor_ret.configure(foreground="#c0392b" if alerta else "#2c3e50")
+        pend, _ = k['fiado_pendiente']
+        fp, _ = k['fiado_pct']
+        poner('fiado', f"{pesos(pend)}   ({self._txt_pct(fp)} de las ventas "
+                       "del período fueron fiadas)", False)
+        mix, _ = k['mix']
+        poner('mix', ("••" if not owner_lock.unlocked else
+                      f"Efectivo {mix['efectivo']:.0f}%  ·  "
+                      f"Transferencia {mix['transferencia']:.0f}%  ·  "
+                      f"Posnet {mix['posnet']:.0f}%  ·  "
+                      f"Fiado {mix['fiado']:.0f}%"), False)
+
+    def _llenar_cuando(self, analisis: dict) -> None:
+        for tree in (self.semana_tree, self.horas_tree, self.horas_flojas_tree):
+            for i in tree.get_children():
+                tree.delete(i)
+        abierto = owner_lock.unlocked
+        for f in dias_de_la_semana(analisis):
+            marca = f['marca'] if abierto else None
+            nombre = f['dia'] + (" ★ mejor" if marca == 'mejor'
+                                 else " ▼ más flojo" if marca == 'peor'
+                                 else "")
+            vs = ("••" if not abierto else
+                  "—" if f['vs_promedio'] is None
+                  else f"{f['vs_promedio']:+.0f}%")
+            hay = f['dias'] and f['horas']
+            self.semana_tree.insert('', END, values=(
+                nombre, pesos(f['promedio']) if f['dias'] else "—",
+                f"{f['horas']:.1f}" if hay else "—",
+                pesos(f['por_hora']) if hay else "—", vs),
+                tags=(marca,) if marca else ())
+        for arbol, filas in ((self.horas_tree, horas_fuertes(analisis)),
+                             (self.horas_flojas_tree, horas_flojas(analisis))):
+            for h in filas:
+                arbol.insert('', END, values=(
+                    h['franja'], pesos(h['promedio']),
+                    cantidad(h['ventas_por_dia']), self._txt_pct(h['pct'])))
+
+    def _llenar_top(self, resumen: dict) -> None:
+        for i in self.periodo_prod_tree.get_children():
+            self.periodo_prod_tree.delete(i)
+        if not owner_lock.unlocked:
+            self.periodo_prod_tree.insert(
+                '', END, values=("", "🔒 Bloqueado (Modo dueño)", "", "", ""))
+            self.periodo_varios_label.configure(text="")
+            return
+        top = top_productos(resumen)
+        for f in top['filas']:
+            self.periodo_prod_tree.insert('', END, values=(
+                f['puesto'], f['producto'], f['unidades'], pesos(f['monto']),
+                self._txt_pct(f['pct'])))
+        if not top['filas']:
+            self.periodo_prod_tree.insert(
+                '', END, values=("", "Sin ventas en el período", "", "", ""))
+        # Lo vendido como "Varios" no se puede ranquear: se avisa cuánto pesa
+        if top['varios'] > 0:
+            self.periodo_varios_label.configure(
+                text=(f"⚠ {pesos(top['varios'])} ({top['varios_pct']:.0f}% de "
+                      "lo vendido) se cargó como " + "'Varios'" + " y no entra "
+                      "en el ranking. Cargando esos productos, el top es más "
+                      "real."))
+        else:
+            self.periodo_varios_label.configure(text="")
+
+    def _llenar_dias(self, resumen: dict) -> None:
+        for i in self.periodo_dias_tree.get_children():
+            self.periodo_dias_tree.delete(i)
+        for x in resumen['dias']:
             self.periodo_dias_tree.insert('', END, values=(
                 datetime.strptime(x['fecha'], '%Y-%m-%d').strftime('%d/%m/%Y'),
-                x['ventas'], money(x['vendido']), money(x['gastos']),
-                money(x['resultado'])),
+                x['ventas'], pesos(x['vendido']), pesos(x['gastos']),
+                pesos(x['resultado'])),
                 tags=('cero',) if x['ventas'] == 0 and x['vendido'] == 0
                 else ())
-        if owner_lock.unlocked:
-            for p in r['productos']:
-                self.periodo_prod_tree.insert('', END, values=(
-                    p['producto'], int(p['cantidad'])))
-            if not r['productos']:
-                self.periodo_prod_tree.insert(
-                    '', END, values=("Sin ventas en el período", ""))
-        else:
-            self.periodo_prod_tree.insert(
-                '', END, values=("🔒 Bloqueado (Modo dueño)", ""))
 
     def _on_export_periodo(self) -> None:
         fechas = self._fechas_periodo()
@@ -313,8 +584,7 @@ class ReportForm(ttk.Frame):
         self._create_periodo_section()
 
         # Container para las cards superiores
-        top_cards = ttk.Frame(self)
-        top_cards.pack(fill=X, pady=(0, 20))
+        top_cards = ttk.Frame(self)      # se ubica más abajo, en "Ventas del día"
 
         # Card: Total de ventas del día elegido (misma lógica que Caja: no
         # cuenta fiado, todavía no se cobró esa plata).
@@ -366,8 +636,17 @@ class ReportForm(ttk.Frame):
 
         # ===== Navegación por día: el historial se ve un día a la vez
         # (arranca en hoy), con flechas para ir para atrás/adelante. =====
+        ttk.Label(card_tabla, text="🗓 Ventas de un día",
+                  font=("Segoe UI", 20, "bold"), foreground="#2c3e50"
+                  ).pack(anchor=W)
+        ttk.Label(card_tabla, text="Elegí el día con las flechas; abajo ves "
+                  "el total, cómo se cobró y todas las ventas.",
+                  font=("Segoe UI", 14), foreground="#566573"
+                  ).pack(anchor=W, pady=(2, 10))
         dia_nav_row = ttk.Frame(card_tabla)
         dia_nav_row.pack(fill=X, pady=(0, 10))
+        top_cards.pack(in_=card_tabla, fill=X, pady=(0, 12))
+        top_cards.lift()      # si no, queda tapada por el panel
 
         self.dia_anterior_button = ttk.Button(
             dia_nav_row, text="◀ Día anterior", bootstyle="secondary",

@@ -91,12 +91,8 @@ class ProductController:
             self.product_form.set_action_buttons_state("disabled")
             return
 
-        # Obtener el item seleccionado
-        item = self.product_list.tabla.item(selected_items[0])
-        values = item['values']
-
-        # Buscar el producto en la base de datos por código de barras
-        barcode = values[0]  # El código de barras está en la primera columna
+        # El iid de la fila es el código de barras (como texto, con sus ceros)
+        barcode = selected_items[0]
         self.selected_product = self.db.get_product_by_barcode(barcode)
 
         # Habilitar los botones si hay un producto seleccionado
@@ -149,7 +145,14 @@ class ProductController:
 
         try:
             if messagebox.askyesno("Confirmar", f"¿Está seguro de eliminar el producto {self.selected_product.name}?"):
-                self.db.delete_product(self.selected_product.id)
+                borrado = self.db.delete_product(self.selected_product.id)
+                if not borrado:
+                    messagebox.showinfo(
+                        "Producto archivado",
+                        "Este producto ya tiene ventas, así que no se puede "
+                        "borrar del todo sin perder el historial.\n\n"
+                        "Se sacó de la lista y de las ventas; las ventas "
+                        "anteriores y los reportes siguen igual.")
                 self.selected_product = None
                 self.product_form.clear_fields()
                 self.load_products()

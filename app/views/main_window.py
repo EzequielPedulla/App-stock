@@ -10,7 +10,9 @@ from .fiados_form import FiadosForm
 from .pedidos_form import PedidosForm
 from .scrollable_frame import ScrollableFrame
 from .estilos import (
-    fix_label_backgrounds, configurar_idioma, instalar_icono_en_dialogos)
+    fix_label_backgrounds, configurar_idioma, instalar_icono_en_dialogos,
+    instalar_ajuste_dialogos, es_compacto, compactar_arboles,
+    partir_textos_largos, reducir_fuentes_grandes)
 from .owner_dialogs import pedir_clave, cambiar_clave
 from ..security import owner_lock
 from config import resource_path
@@ -21,7 +23,10 @@ class MainWindow(ttk.Window):
         super().__init__(title="Sistema de Gestión de Inventario",
                          themename="flatly")
         self.resizable(True, True)
-        self.minsize(1024, 700)
+        # El mínimo se adapta al monitor: en uno chico no puede ser más grande
+        # que la pantalla (si no, la ventana se sale y se corta).
+        self.minsize(min(1024, self.winfo_screenwidth() - 20),
+                     min(700, self.winfo_screenheight() - 90))
         configurar_idioma()
         self._poner_icono()
         self._ajustar_tamano_inicial()
@@ -41,6 +46,7 @@ class MainWindow(ttk.Window):
         except tk.TclError:
             pass
         instalar_icono_en_dialogos(ico)
+        instalar_ajuste_dialogos()
 
     def _ajustar_tamano_inicial(self) -> None:
         """Usa la mayor parte de la pantalla disponible, sin superar un
@@ -99,8 +105,10 @@ class MainWindow(ttk.Window):
             foreground="white",
             borderwidth=0,
             focuscolor="none",
-            font=("Segoe UI", 17, "normal"),
-            padding=(22, 20),
+            # En pantalla chica el menú es más angosto: letra y relleno un
+            # poco menores para que se lean completos los nombres
+            font=("Segoe UI", 15 if es_compacto(self) else 17, "normal"),
+            padding=(10, 18) if es_compacto(self) else (22, 20),
             relief="flat"
         )
 
@@ -112,7 +120,11 @@ class MainWindow(ttk.Window):
 
     def _create_widgets(self):
         # Frame de navegación (menú lateral)
-        self.frame_nav = ttk.Frame(self, bootstyle="primary", width=270)
+        # Menú lateral más angosto en pantallas chicas, para dejarle lugar
+        # al contenido
+        self.frame_nav = ttk.Frame(
+            self, bootstyle="primary",
+            width=230 if es_compacto(self) else 270)
         self.frame_nav.pack(side=LEFT, fill=Y)
         self.frame_nav.pack_propagate(False)
 
@@ -202,6 +214,13 @@ class MainWindow(ttk.Window):
         self.report_form.pack(fill=BOTH, expand=True)
 
         fix_label_backgrounds(self)
+        if es_compacto(self):
+            compactar_arboles(self)
+            reducir_fuentes_grandes(self.contenido_interno)
+            # ancho aprox. de la zona de contenido de esta pantalla
+            partir_textos_largos(
+                self.contenido_interno,
+                max(380, int(self.winfo_screenwidth() * 0.95) - 230 - 150))
         self._iniciar_modo_dueno()
         self._iniciar_atajos_pestanas()
         self.show_products()

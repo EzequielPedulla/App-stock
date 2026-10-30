@@ -118,9 +118,8 @@ class SaleController:
 
         # Obtener el item seleccionado
         item = selected_items[0]
-        values = self.sale_form.tree.item(item)['values']
-        # El código de barras está en la primera columna
-        barcode = str(values[0])
+        # El iid de la fila es el código de barras (con sus ceros)
+        barcode = str(item)
 
         # Los artículos "Varios" no tienen un producto real detrás, así que
         # no hay datos que recargar para editarlos.
@@ -206,7 +205,7 @@ class SaleController:
 
         item = selected_items[0]
         values = self.sale_form.tree.item(item)['values']
-        barcode = values[0]
+        barcode = str(item)
         qty = int(values[2])
 
         if messagebox.askyesno("Confirmar", "¿Desea eliminar este producto de la venta?"):
@@ -412,7 +411,8 @@ class SaleController:
                 f"${subtotal:.2f}"
             )
             # Insertar con tags para alternar colores
-            self.sale_form.tree.insert('', 'end', values=values, tags=(
+            self.sale_form.tree.insert('', 'end', iid=str(item['barcode']),
+                                       values=values, tags=(
                 'evenrow' if i % 2 == 0 else 'oddrow',))
 
         # Configurar colores alternados

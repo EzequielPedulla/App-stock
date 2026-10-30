@@ -40,6 +40,12 @@ class ReportController:
         self.report_form.update_data(ultimas_ventas=ultimas)
         self.report_form.update_idletasks()
 
+    def get_analisis_periodo(self, desde: str, hasta: str,
+                             comparar: str = 'anterior') -> dict:
+        """Período elegido + período de comparación + días de la semana +
+        horas."""
+        return self.db.get_analisis_periodo(desde, hasta, comparar)
+
     def get_resumen_periodo(self, desde: str, hasta: str) -> dict:
         """Cálculo general entre dos fechas (ver Database.get_resumen_periodo)."""
         return self.db.get_resumen_periodo(desde, hasta)
@@ -235,7 +241,7 @@ class ReportController:
     def export_inventory_to_excel(self) -> None:
         """Exporta el inventario de productos a Excel."""
         try:
-            query = "SELECT * FROM products ORDER BY name"
+            query = "SELECT * FROM products WHERE archivado = 0 ORDER BY name"
             productos = self.db.execute_query(query)
 
             if not productos:

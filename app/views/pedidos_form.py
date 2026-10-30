@@ -10,7 +10,9 @@ from .cliente_dialogs import _centrar, parse_monto, confirmar_enter
 
 
 FORMAS_PAGO = {'efectivo': 'Efectivo', 'transferencia': 'Transferencia',
-               'bolsillo': 'Bolsillo del dueño'}
+               'bolsillo': 'Bolsillo del dueño', 'mixto': 'Dividido'}
+_NOMBRE_PARTE = {'efectivo': 'Efectivo', 'transferencia': 'Transferencia',
+                 'bolsillo': 'Bolsillo'}
 
 
 REPETIR_TEXTO = {'no': 'No se repite', 'semanal': 'Cada semana',
@@ -62,16 +64,16 @@ class PedidosForm(ttk.Frame):
         acciones.pack(fill=X, pady=(0, 10))
         self.nuevo_button = ttk.Button(
             acciones, text="➕ Nuevo pedido", bootstyle="success")
-        self.nuevo_button.pack(side=LEFT, padx=(0, 10))
+        self.nuevo_button.pack(side=LEFT, padx=(0, 5))
         self.recibir_button = ttk.Button(
             acciones, text="✅ Llegó / pagado", bootstyle="primary")
-        self.recibir_button.pack(side=LEFT, padx=(0, 10))
+        self.recibir_button.pack(side=LEFT, padx=(0, 5))
         self.editar_button = ttk.Button(
             acciones, text="✏️ Editar", bootstyle="secondary")
-        self.editar_button.pack(side=LEFT, padx=(0, 10))
+        self.editar_button.pack(side=LEFT, padx=(0, 5))
         self.cancelar_button = ttk.Button(
             acciones, text="Cancelar pedido", bootstyle="danger-outline")
-        self.cancelar_button.pack(side=LEFT, padx=(0, 10))
+        self.cancelar_button.pack(side=LEFT, padx=(0, 5))
         self.deshacer_button = ttk.Button(
             acciones, text="↩ Deshacer recepción",
             bootstyle="warning-outline")
@@ -153,6 +155,10 @@ class PedidosForm(ttk.Frame):
                 estado, tags = ("✔ Pagado" if p['tipo'] == 'servicio'
                                 else "✔ Recibido"), ('recibido',)
                 forma = FORMAS_PAGO.get(p['forma_pago'], p['forma_pago'])
+                if p['forma_pago'] == 'mixto' and p.get('pagos'):
+                    forma = " + ".join(
+                        f"{_NOMBRE_PARTE.get(x['forma_pago'], x['forma_pago'])}"
+                        f" {money(x['monto'])}" for x in p['pagos'])
                 detalle = f"Pagó {money(p['monto_final'])} ({forma})"
                 if p['nota']:
                     detalle += f" · {p['nota']}"
@@ -338,7 +344,7 @@ class PedidosForm(ttk.Frame):
         no lo aproximado) y cómo. Después se anota como gasto en Caja."""
         dialog = ttk.Toplevel(self)
         dialog.title("Pedido recibido")
-        dialog.geometry("690x640")
+        dialog.geometry("690x800")
         dialog.resizable(False, False)
         dialog.transient(self)
         dialog.grab_set()
@@ -385,13 +391,14 @@ class PedidosForm(ttk.Frame):
                 forma['cb']()
 
         orden = list(FORMAS_PAGO)
-        for f in orden:
-            b = ttk.Button(fila, text=FORMAS_PAGO[f],
-                           width=14 if f != 'bolsillo' else 20,
+        for i, f in enumerate(orden):
+            b = ttk.Button(fila, text=FORMAS_PAGO[f] if f != 'mixto'
+                           else "Dividido (varias formas)", width=22,
                            bootstyle="primary" if f == 'efectivo'
                            else "secondary",
                            command=lambda f=f: elegir(f))
-            b.pack(side=LEFT, padx=(0, 8))
+            b.grid(row=i // 2, column=i % 2, padx=(0, 8), pady=(0, 6),
+                   sticky=W)
             botones_forma[f] = b
 
         def mover(delta):
@@ -406,16 +413,89 @@ class PedidosForm(ttk.Frame):
         dialog.bind('<Up>', lambda e: mover(-1))
         dialog.bind('<Down>', lambda e: mover(1))
 
+        # Pago dividido: cuánto de cada forma (el resto se completa solo)
+        mixto = ttk.Frame(main)
+        entradas = {}
+        manual = {'transferencia': False}
+        for clave, texto in (('efectivo', "Efectivo"),
+                             ('transferencia', "Transferencia"),
+                             ('bolsillo', "Bolsillo del dueño")):
+            fila_m = ttk.Frame(mixto)
+            fila_m.pack(fill=X, pady=2)
+            ttk.Label(fila_m, text=texto + ":", font=("Segoe UI", 15),
+                      width=18).pack(side=LEFT)
+            e = ttk.Entry(fila_m, font=("Segoe UI", 16), width=14)
+            e.pack(side=LEFT)
+            entradas[clave] = e
+        resta_label = ttk.Label(mixto, text="", font=("Segoe UI", 15, "bold"))
+        resta_label.pack(anchor=W, pady=(6, 0))
+
+        def numero(entry):
+            try:
+                return parse_monto(entry.get()) or 0.0
+            except ValueError:
+                return None
+
+        def recalcular(*_):
+            total = numero(monto)
+            partes = [numero(e) for e in entradas.values()]
+            if total is None or any(p is None for p in partes):
+                resta_label.configure(text="Monto inválido",
+                                      foreground="#c0392b")
+                return
+            resta = total - sum(partes)
+            if abs(resta) < 0.01:
+                resta_label.configure(text="Cuadra con el total ✓",
+                                      foreground="#1e8449")
+            elif resta > 0:
+                resta_label.configure(text=f"Falta asignar ${resta:.2f}",
+                                      foreground="#c0392b")
+            else:
+                resta_label.configure(text=f"Sobra ${-resta:.2f}",
+                                      foreground="#c0392b")
+
+        def completar_resto(event=None):
+            """Al escribir el efectivo, lo que falta se pone solo en
+            transferencia (salvo que ya la hayan escrito a mano)."""
+            if not manual['transferencia']:
+                total = numero(monto)
+                efectivo = numero(entradas['efectivo'])
+                bolsillo = numero(entradas['bolsillo'])
+                if None not in (total, efectivo, bolsillo):
+                    resto = max(total - efectivo - bolsillo, 0)
+                    entradas['transferencia'].delete(0, 'end')
+                    if resto:
+                        entradas['transferencia'].insert(0, f"{resto:.2f}")
+            recalcular()
+
+        def tecla_transferencia(event=None):
+            manual['transferencia'] = bool(
+                entradas['transferencia'].get().strip())
+            recalcular()
+
+        entradas['efectivo'].bind('<KeyRelease>', completar_resto)
+        entradas['bolsillo'].bind('<KeyRelease>', completar_resto)
+        entradas['transferencia'].bind('<KeyRelease>', tecla_transferencia)
+        monto.bind('<KeyRelease>', recalcular)
+
         destino = ttk.Label(main, text="", font=("Segoe UI", 14),
                             foreground="#566573", wraplength=540,
                             justify=LEFT)
         destino.pack(anchor=W, pady=(8, 0))
 
         def actualizar_destino(*_):
+            if forma['valor'] == 'mixto':
+                mixto.pack(fill=X, pady=(6, 0), before=destino)
+                recalcular()
+                entradas['efectivo'].focus()
+                destino.configure(
+                    text="Cada parte queda como su propio gasto en Caja "
+                         "(lo de bolsillo no sale del cajón).")
+                return
+            mixto.pack_forget()
             destino.configure(
-                text="Lo paga el dueño de su bolsillo: en Caja queda como "
-                     "pago de bolsillo (no mueve el efectivo del cajón ni "
-                     "cuenta como gasto del negocio)."
+                text="Lo paga el dueño de su bolsillo: es un gasto del "
+                     "negocio en Caja, pero no sale plata del cajón."
                 if forma['valor'] == 'bolsillo' else
                 "Se anota como gasto en la Caja de hoy.")
         forma['cb'] = actualizar_destino
@@ -430,18 +510,41 @@ class PedidosForm(ttk.Frame):
                 messagebox.showerror("Error", "Ingresá el monto pagado",
                                      parent=dialog)
                 return "break"
-            if not confirmar_enter(
-                    dialog, "Confirmar pedido",
-                    [(f"{pedido['proveedor']}: se pagaron ${m:.2f}",
-                      "#2c3e50"),
-                     (f"Forma de pago: {FORMAS_PAGO[forma['valor']]}",
-                      "#2c3e50"),
-                     (("Pago de bolsillo del dueño (no es gasto del negocio)"
-                       if forma['valor'] == 'bolsillo' else
-                       "Se suma como gasto en la Caja de hoy"),
-                      "#c0392b")]):
+            forma_final, pagos = forma['valor'], None
+            if forma_final == 'mixto':
+                partes = {k: numero(e) for k, e in entradas.items()}
+                if any(v is None or v < 0 for v in partes.values()):
+                    messagebox.showerror("Error", "Revisá los montos de cada "
+                                         "forma de pago", parent=dialog)
+                    return "break"
+                usadas = [(k, v) for k, v in partes.items() if v > 0]
+                if abs(sum(v for _, v in usadas) - m) >= 0.01:
+                    messagebox.showerror(
+                        "No cuadra",
+                        f"Las partes suman ${sum(v for _, v in usadas):.2f} y "
+                        f"el total es ${m:.2f}.", parent=dialog)
+                    return "break"
+                if len(usadas) == 1:          # una sola forma: pago común
+                    forma_final = usadas[0][0]
+                else:
+                    pagos = usadas
+            if pagos:
+                lineas = [(f"{pedido['proveedor']}: se pagaron ${m:.2f}",
+                           "#2c3e50")] + [
+                    (f"{_NOMBRE_PARTE[k]}: ${v:.2f}", "#2c3e50")
+                    for k, v in pagos] + [
+                    ("Cada parte se suma como gasto en la Caja de hoy",
+                     "#c0392b")]
+            else:
+                lineas = [
+                    (f"{pedido['proveedor']}: se pagaron ${m:.2f}", "#2c3e50"),
+                    (f"Forma de pago: {FORMAS_PAGO[forma_final]}", "#2c3e50"),
+                    (("Gasto pagado de bolsillo del dueño (no sale del cajón)"
+                      if forma_final == 'bolsillo' else
+                      "Se suma como gasto en la Caja de hoy"), "#c0392b")]
+            if not confirmar_enter(dialog, "Confirmar pedido", lineas):
                 return "break"
-            if on_confirm(pedido['id'], m, forma['valor']):
+            if on_confirm(pedido['id'], m, forma_final, pagos):
                 dialog.destroy()
             return "break"
 

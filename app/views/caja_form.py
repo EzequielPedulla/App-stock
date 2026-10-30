@@ -105,8 +105,9 @@ class CajaForm(ttk.Frame):
 
         ttk.Label(
             resultado_card,
-            text="No cuenta lo fiado (todavía no se cobró), ni los retiros "
-                 "ni el bolsillo del dueño (no son gastos del negocio).",
+            text="No cuenta lo fiado (todavía no se cobró) ni los retiros "
+                 "del dueño. Los gastos incluyen lo que pagó el dueño de "
+                 "su bolsillo.",
             font=("Segoe UI", 13), foreground="#566573"
         ).pack(anchor=W, pady=(10, 0))
 
@@ -147,13 +148,14 @@ class CajaForm(ttk.Frame):
         self._resumen_label("Gastos en efectivo:", 2, 0, resumen_card, "label_total_gastos_efectivo")
         self._resumen_label("Gastos por transferencia:", 2, 2, resumen_card, "label_total_gastos_transferencia")
         self._resumen_label("Total Retiros:", 3, 0, resumen_card, "label_total_retiros")
-        self._resumen_label("Bolsillo del dueño:", 3, 2, resumen_card, "label_total_bolsillo")
+        self._resumen_label("Gastos de bolsillo del dueño:", 3, 2, resumen_card, "label_total_bolsillo")
         self._resumen_label("Cobros de fiado:", 4, 0, resumen_card, "label_total_cobros")
 
         ttk.Label(
             resumen_card,
-            text="Lo pagado/cobrado por transferencia o posnet, y el bolsillo "
-                 "del dueño, no afectan el efectivo de la caja",
+            text="Lo pagado/cobrado por transferencia o posnet no afecta el "
+                 "efectivo de la caja. Lo pagado de bolsillo del dueño es "
+                 "gasto, pero tampoco sale del cajón.",
             font=("Segoe UI", 13), foreground="#566573"
         ).grid(row=5, column=0, columnspan=4, sticky=W, pady=(8, 0))
 
@@ -186,19 +188,22 @@ class CajaForm(ttk.Frame):
         tipo_row = ttk.Frame(mov_card)
         tipo_row.pack(fill=X, pady=(0, 10))
         self.tipo_buttons = {}
-        for tipo, label in (
+        # En dos filas (3 + 2): en una sola fila no entraban en un monitor
+        # chico.
+        for i, (tipo, label) in enumerate((
             ('gasto', 'Gastos'),
             ('retiro', 'Retiro'),
             ('bolsillo', 'Bolsillo del dueño'),
             ('ingreso', 'Ingreso a la caja'),
             ('cobro', 'Cobros (fiado)'),
-        ):
+        )):
             btn = ttk.Button(
                 tipo_row, text=label, width=18,
                 bootstyle="primary" if tipo == 'gasto' else "secondary",
                 command=lambda t=tipo: self._select_tipo(t)
             )
-            btn.pack(side=LEFT, padx=(0, 5))
+            btn.grid(row=i // 3, column=i % 3, padx=(0, 5), pady=(0, 5),
+                     sticky=W)
             self.tipo_buttons[tipo] = btn
 
         # Forma de pago: aplica a gastos (efectivo/transferencia) y a

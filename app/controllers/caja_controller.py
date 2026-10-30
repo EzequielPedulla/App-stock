@@ -139,17 +139,19 @@ class CajaController:
     def _calcular_resultado_dia(self, movimientos, ventas) -> float:
         """Cuánto se ganó hoy en limpio: todo lo vendido y cobrado (no
         cuenta fiado sin cobrar todavía) más lo que se cobró hoy de ventas
-        que habían quedado fiadas antes, menos los gastos reales del
-        negocio. Ni el retiro ni el bolsillo restan acá: el retiro es el
-        dueño sacando de la caja plata que el negocio ya ganó (no es un
-        gasto, solo mueve esa ganancia a su bolsillo), y el bolsillo del
-        dueño tampoco es plata del negocio."""
+        que habían quedado fiadas antes, menos los gastos del negocio.
+        El pago de bolsillo del dueño SÍ es un gasto (algo que el negocio
+        pagó, solo que con plata del dueño y no del cajón en ese momento),
+        así que resta. El retiro no resta: es el dueño sacando de la caja
+        plata que el negocio ya ganó (no es un gasto, solo mueve esa
+        ganancia a su bolsillo)."""
         totales = self._totales_movimientos(movimientos)
         total_vendido = (
             ventas['efectivo'] + ventas['transferencia'] + ventas['posnet']
             + totales['total_cobros'])
         total_egresos = (
-            totales['gastos_efectivo'] + totales['gastos_transferencia'])
+            totales['gastos_efectivo'] + totales['gastos_transferencia']
+            + totales['total_bolsillo'])
         return total_vendido - total_egresos
 
     def _actualizar_pantalla(self) -> None:
@@ -182,8 +184,11 @@ class CajaController:
         total_ventas_dia = (
             ventas['efectivo'] + ventas['transferencia'] + ventas['posnet']
             + totales['total_cobros'])
+        # El pago de bolsillo del dueño también es un gasto del negocio
+        # (no sale del cajón, pero igual se pagó): cuenta en el total.
         total_gastos_dia = (
-            totales['gastos_efectivo'] + totales['gastos_transferencia'])
+            totales['gastos_efectivo'] + totales['gastos_transferencia']
+            + totales['total_bolsillo'])
 
         # Un día sin sesión (nunca se abrió la caja ese día) o ya cerrado
         # queda como consulta. Un día abierto (hoy, o uno anterior que

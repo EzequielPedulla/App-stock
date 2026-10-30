@@ -57,7 +57,7 @@ class SaleForm(ttk.Frame):
                                   font=("Segoe UI", 15))
         barcode_label.grid(row=1, column=0, sticky=tk.W, pady=(0, 5))
 
-        self.barcode_entry = ttk.Entry(card, font=("Segoe UI", 16))
+        self.barcode_entry = ttk.Entry(card, font=("Segoe UI", 16), width=12)
         self.barcode_entry.bind("<Return>", self._on_barcode_return)
         self.barcode_entry.bind("<Escape>", self._on_escape_pressed)
         self.barcode_entry.grid(
@@ -75,13 +75,13 @@ class SaleForm(ttk.Frame):
 
         # Botones de acción
         self.add_button = ttk.Button(
-            card, text="Agregar", bootstyle="primary", width=15)
+            card, text="Agregar", bootstyle="primary", width=12)
         self.add_button.grid(row=2, column=2, sticky=tk.E,
                              padx=(10, 0), pady=5)
 
         # Botón VARIOS
         self.varios_button = ttk.Button(
-            card, text="➕ Varios", bootstyle="info", width=15,
+            card, text="➕ Varios", bootstyle="info", width=12,
             command=self._show_varios_dialog)
         self.varios_button.grid(row=3, column=2, sticky=tk.E,
                                 padx=(10, 0), pady=5)
@@ -90,18 +90,18 @@ class SaleForm(ttk.Frame):
         # tiene el código de barras a mano (ej. sin lector, o para ubicar
         # varios productos rápido).
         self.search_button = ttk.Button(
-            card, text="🔍 Buscar", bootstyle="secondary", width=15)
+            card, text="🔍 Buscar", bootstyle="secondary", width=12)
         self.search_button.grid(row=3, column=3, sticky=tk.E,
                                 padx=(10, 0), pady=5)
 
         self.edit_button = ttk.Button(
-            card, text="Editar", bootstyle="warning", width=15)
+            card, text="Editar", bootstyle="warning", width=12)
         self.edit_button.grid(row=2, column=3, sticky=tk.E,
                               padx=(10, 0), pady=5)
         self.edit_button.configure(state="disabled")
 
         self.delete_button = ttk.Button(
-            card, text="Eliminar", bootstyle="danger", width=15)
+            card, text="Eliminar", bootstyle="danger", width=12)
         self.delete_button.grid(row=2, column=4, sticky=tk.E,
                                 padx=(10, 0), pady=5)
         self.delete_button.configure(state="disabled")
@@ -409,7 +409,8 @@ class SaleForm(ttk.Frame):
         if not self._is_filtering:  # Solo guardar si NO estamos filtrando
             self._original_items = []
             for item_id in self.tree.get_children():
-                values = self.tree.item(item_id)['values']
+                values = list(self.tree.item(item_id)['values'])
+                values[0] = item_id      # el iid es el código, con sus ceros
                 self._original_items.append(values)
 
     def _on_search(self, *args):
@@ -457,7 +458,7 @@ class SaleForm(ttk.Frame):
 
         # Restaurar items originales
         for i, values in enumerate(self._original_items):
-            self.tree.insert("", END, values=values,
+            self.tree.insert("", END, iid=str(values[0]), values=values,
                              tags=('evenrow' if i % 2 == 0 else 'oddrow',))
 
         # Colores alternados
@@ -472,7 +473,7 @@ class SaleForm(ttk.Frame):
 
         # Cargar items filtrados
         for i, values in enumerate(items):
-            self.tree.insert("", END, values=values,
+            self.tree.insert("", END, iid=str(values[0]), values=values,
                              tags=('evenrow' if i % 2 == 0 else 'oddrow',))
 
         # Colores alternados

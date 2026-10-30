@@ -97,6 +97,10 @@ class PedidosController:
 
     def refresh(self) -> None:
         pedidos = self.db.get_pedidos(self._estados_filtro())
+        for p in pedidos:
+            # Los pedidos pagados con varias formas muestran cada parte
+            if p['estado'] == 'recibido' and p['forma_pago'] == 'mixto':
+                p['pagos'] = self.db.get_pagos_pedido(p['id'])
         self.form.load_pedidos(pedidos, self._hoy().isoformat())
         self.form.update_resumen(self.resumen())
         self.form.load_dias(self.dias_con_pedidos())
@@ -167,9 +171,10 @@ class PedidosController:
         self.form.show_recibir_dialog(pedido, self.confirmar_recepcion)
 
     def confirmar_recepcion(self, pedido_id: int, monto: float,
-                            forma_pago: str) -> bool:
+                            forma_pago: str, pagos=None) -> bool:
         try:
-            en_caja = self.db.recibir_pedido(pedido_id, monto, forma_pago)
+            en_caja = self.db.recibir_pedido(
+                pedido_id, monto, forma_pago, pagos)
         except Exception as e:
             messagebox.showerror("Error", f"No se pudo registrar: {e}")
             return False
