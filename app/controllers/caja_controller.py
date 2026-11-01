@@ -3,6 +3,7 @@
 from typing import Any
 from datetime import datetime, timedelta
 from tkinter import messagebox
+from ..utils import numero_monto
 
 from ..models.database import Database
 
@@ -238,9 +239,9 @@ class CajaController:
         if not self._puede_editar():
             return
         try:
-            monto = float(self.caja_form.fondo_inicial_entry.get())
+            monto = numero_monto(self.caja_form.fondo_inicial_entry.get())
         except ValueError:
-            messagebox.showerror("Error", "Ingrese un monto válido")
+            messagebox.showerror("Error", "Ingresá un monto válido")
             self.refresh()
             return
         self.db.update_caja_fondo_inicial(self.sesion['id'], monto)
@@ -262,14 +263,14 @@ class CajaController:
             elif data['tipo'] == 'cobro':
                 descripcion = 'Cobro de fiado'
             else:
-                messagebox.showerror("Error", "Ingrese una descripción")
+                messagebox.showerror("Error", "Ingresá una descripción")
                 return
         try:
-            monto = float(data['monto'])
+            monto = numero_monto(data['monto'])
             if monto <= 0:
                 raise ValueError
         except ValueError:
-            messagebox.showerror("Error", "Ingrese un monto válido")
+            messagebox.showerror("Error", "Ingresá un monto válido")
             return
 
         # La forma de pago aplica a gastos y cobros (retiro y bolsillo

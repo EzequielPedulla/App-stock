@@ -5,6 +5,8 @@ from tkinter import messagebox
 from ..security import owner_lock, money
 
 
+from ..utils import parse_monto, numero_monto, texto_monto
+
 class CajaForm(ttk.Frame):
     def __init__(self, parent, **kwargs):
         super().__init__(parent, **kwargs)
@@ -437,7 +439,7 @@ class CajaForm(ttk.Frame):
         self.label_total_ventas_dia.configure(text=money(data['total_ventas_dia']))
         self.label_total_gastos_dia.configure(text=money(data['total_gastos_dia']))
         self.fondo_inicial_entry.delete(0, 'end')
-        self.fondo_inicial_entry.insert(0, f"{data['fondo_inicial']:.2f}")
+        self.fondo_inicial_entry.insert(0, texto_monto(data['fondo_inicial']))
         self.label_ventas_efectivo.configure(text=money(data['ventas_efectivo']))
         self.label_ventas_transferencia.configure(text=money(data['ventas_transferencia']))
         self.label_ventas_posnet.configure(text=money(data['ventas_posnet']))
@@ -529,7 +531,7 @@ class CajaForm(ttk.Frame):
             if not ver_esperado:
                 return
             try:
-                contado = float(contado_entry.get() or 0)
+                contado = parse_monto(contado_entry.get()) or 0.0
                 diferencia = contado - efectivo_esperado
                 if abs(diferencia) < 0.01:
                     diferencia_label.configure(text="Cuadra ✓", bootstyle="success")
@@ -549,9 +551,9 @@ class CajaForm(ttk.Frame):
 
         def confirmar():
             try:
-                contado = float(contado_entry.get())
+                contado = numero_monto(contado_entry.get())
             except ValueError:
-                messagebox.showerror("Error", "Ingrese el efectivo contado")
+                messagebox.showerror("Error", "Ingresá el efectivo contado")
                 return
             if not messagebox.askyesno(
                 "Confirmar cierre",
@@ -606,7 +608,7 @@ class CajaForm(ttk.Frame):
             main_frame, text="Monto:", font=("Segoe UI", 15)
         ).pack(anchor=W)
         monto_entry = ttk.Entry(main_frame, font=("Segoe UI", 15))
-        monto_entry.insert(0, f"{float(movimiento['monto']):.2f}")
+        monto_entry.insert(0, texto_monto(movimiento['monto']))
         monto_entry.pack(fill=X, pady=(0, 10))
 
         forma = {'valor': movimiento['forma_pago'] or 'efectivo'}
@@ -644,11 +646,11 @@ class CajaForm(ttk.Frame):
 
         def guardar(event=None):
             try:
-                monto = float(monto_entry.get())
+                monto = numero_monto(monto_entry.get())
                 if monto <= 0:
                     raise ValueError
             except ValueError:
-                messagebox.showerror("Error", "Ingrese un monto válido")
+                messagebox.showerror("Error", "Ingresá un monto válido")
                 return
             if descripcion_entry is not None:
                 descripcion = descripcion_entry.get().strip() or movimiento['descripcion']

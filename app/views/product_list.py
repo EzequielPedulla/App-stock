@@ -1,4 +1,5 @@
 import ttkbootstrap as ttk
+from ..utils import monto
 from ttkbootstrap.constants import *
 
 
@@ -23,6 +24,13 @@ class ProductList(ttk.Frame):
         search_frame = ttk.Frame(self)
         search_frame.pack(fill='x', padx=20, pady=(0, 15))
 
+        # Carteles de precio para los estantes (se empaqueta primero para que
+        # el buscador, que se estira, nunca lo deje cortado)
+        self.carteles_button = ttk.Button(
+            search_frame, text="🏷 Carteles de precio", bootstyle="info",
+            command=self._abrir_carteles)
+        self.carteles_button.pack(side='right', padx=(10, 0))
+
         ttk.Label(search_frame, text="🔍 Buscar:",
                   font=("Segoe UI", 15)).pack(side='left', padx=(0, 10))
 
@@ -30,7 +38,7 @@ class ProductList(ttk.Frame):
         self.search_var.trace('w', self._on_search)  # Se ejecuta al escribir
 
         search_entry = ttk.Entry(search_frame, textvariable=self.search_var,
-                                 font=("Segoe UI", 15), width=40)
+                                 font=("Segoe UI", 15), width=22)
         search_entry.pack(side='left', fill='x', expand=True)
 
         # Botón para limpiar búsqueda
@@ -43,12 +51,6 @@ class ProductList(ttk.Frame):
         self.info_label = ttk.Label(search_frame, text="",
                                     font=("Segoe UI", 13), foreground="#566573")
         self.info_label.pack(side='left', padx=(10, 0))
-
-        # Carteles de precio para los estantes
-        self.carteles_button = ttk.Button(
-            search_frame, text="🏷 Carteles de precio", bootstyle="info",
-            command=self._abrir_carteles)
-        self.carteles_button.pack(side='right', padx=(10, 0))
 
         # Configurar estilo
         style = ttk.Style()
@@ -150,7 +152,7 @@ class ProductList(ttk.Frame):
 
         # Cargar productos filtrados
         for i, product in enumerate(products):
-            precio_formateado = f"${product.price:.2f}"
+            precio_formateado = monto(product.price)
             stock_formateado = f"{int(product.stock)}"
 
             # El código va como iid: en `values` Tk lo convierte a número y

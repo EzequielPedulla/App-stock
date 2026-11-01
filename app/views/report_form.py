@@ -4,7 +4,7 @@ from tkinter import messagebox
 from datetime import date, datetime, timedelta
 import tkinter as tk
 
-from ..utils import formatear_fecha_hora
+from ..utils import formatear_fecha_hora, monto
 from ..security import owner_lock, money
 from ..services.indicadores import (
     calcular_indicadores, dias_de_la_semana, horas_fuertes, horas_flojas,
@@ -36,6 +36,8 @@ def cantidad(valor: float) -> str:
         return "0"
     return "<1" if round(valor) == 0 else str(round(valor))
 
+
+from .ticket_dialog import show_ticket_dialog
 
 class ReportForm(ttk.Frame):
     def __init__(self, parent, **kwargs):
@@ -659,8 +661,23 @@ class ReportForm(ttk.Frame):
             dia_nav_row, text="Día siguiente ▶", bootstyle="secondary",
             width=14, command=self._ir_dia_siguiente)
         self.dia_siguiente_button.pack(side=LEFT)
+        # Calendario para ir directo a cualquier día (sin pasar de a uno);
+        # en una segunda fila para que entre en monitores chicos.
+        dia_nav_row2 = ttk.Frame(card_tabla)
+        dia_nav_row2.pack(fill=X, pady=(0, 10), after=dia_nav_row)
+        ttk.Label(dia_nav_row2, text="📅 Ir directo al día:",
+                  font=("Segoe UI", 14, "bold")).pack(side=LEFT, padx=(0, 8))
+        self._dia_var = tk.StringVar()
+        self.dia_entry = ttk.DateEntry(
+            dia_nav_row2, dateformat='%d/%m/%Y', width=11, bootstyle="primary",
+            firstweekday=0)
+        self.dia_entry.entry.configure(
+            textvariable=self._dia_var, font=("Segoe UI", 15))
+        self.dia_entry.pack(side=LEFT)
+        self.dia_entry.bind('<<DateEntrySelected>>', self._on_dia_elegido)
+        self.dia_entry.entry.bind('<Return>', self._on_dia_elegido)
         self.volver_hoy_button = ttk.Button(
-            dia_nav_row, text="Volver a hoy", bootstyle="info", width=12,
+            dia_nav_row2, text="Volver a hoy", bootstyle="info", width=12,
             command=self._volver_a_hoy)
         # Se muestra/oculta según el día (ver _actualizar_dia_label).
 
@@ -742,9 +759,9 @@ class ReportForm(ttk.Frame):
         self.tabla_ventas.heading("metodo", text="Método de pago", anchor=CENTER)
         self.tabla_ventas.heading("total", text="Total", anchor=E)
 
-        self.tabla_ventas.column("fecha", width=190, anchor=W)
-        self.tabla_ventas.column("metodo", width=168, anchor=CENTER)
-        self.tabla_ventas.column("total", width=123, anchor=E)
+        self.tabla_ventas.column("fecha", width=170, anchor=W)
+        self.tabla_ventas.column("metodo", width=260, anchor=CENTER)
+        self.tabla_ventas.column("total", width=200, anchor=E)
 
         # Colores alternados
         self.tabla_ventas.tag_configure('evenrow', background='#ecf0f1')
@@ -779,6 +796,20 @@ class ReportForm(ttk.Frame):
         self._actualizar_dia_label()
         self._render_ventas()
 
+    def _on_dia_elegido(self, event=None) -> None:
+        """Se eligió un día en el calendario (o se escribió y dio Enter).
+        No se puede pasar de hoy; si la fecha no se entiende, se vuelve al
+        día que estaba mostrado."""
+        try:
+            fecha = datetime.strptime(self._dia_var.get().strip(), '%d/%m/%Y')
+        except ValueError:
+            self._actualizar_dia_label()
+            return
+        elegido = min(fecha.strftime('%Y-%m-%d'), self._hoy_str())
+        self._dia_filtro = elegido
+        self._actualizar_dia_label()
+        self._render_ventas()
+
     def _texto_dia(self, fecha_str: str) -> str:
         es_hoy = fecha_str == self._hoy_str()
         anio, mes, dia = fecha_str.split('-')
@@ -789,6 +820,9 @@ class ReportForm(ttk.Frame):
         avanzando (no se puede ir más adelante que hoy)."""
         es_hoy = self._dia_filtro == self._hoy_str()
         self.dia_label.configure(text=self._texto_dia(self._dia_filtro))
+        # El calendario siempre muestra el día que se está viendo
+        anio, mes, dia = self._dia_filtro.split('-')
+        self._dia_var.set(f"{dia}/{mes}/{anio}")
         self.dia_siguiente_button.configure(
             state='disabled' if es_hoy else 'normal')
         if es_hoy:
@@ -805,7 +839,7 @@ class ReportForm(ttk.Frame):
         resumen = self.report_controller.get_resumen_dia(self._dia_filtro)
         dia_texto = self._texto_dia(self._dia_filtro)
         self.label_total_ventas.configure(
-            text=(f"${resumen['total_ventas']:,.2f}"
+            text=(f"{monto(resumen['total_ventas'])}"
                   if owner_lock.unlocked else money(0)))
         self.card_total_titulo.configure(text=f"Total de ventas — {dia_texto}")
         cantidad = resumen['cantidad_ventas']
@@ -847,17 +881,17 @@ class ReportForm(ttk.Frame):
         for i, venta in enumerate(ventas):
             fecha_str = formatear_fecha_hora(venta['date'])
 
-            metodo_texto = METODO_PAGO_LABELS.get(
+            metodo_texto = venta.get('metodo_texto') or METODO_PAGO_LABELS.get(
                 venta.get('payment_method', 'efectivo'), 'Efectivo')
 
             # Determinar el tag según el estado
             status = venta.get('status', 'active')
             if status == 'cancelled':
                 tag = 'cancelled'
-                total_text = f"${venta['total']:.2f} [ANULADA]"
+                total_text = f"{monto(venta['total'])} [ANULADA]"
             else:
                 tag = 'evenrow' if i % 2 == 0 else 'oddrow'
-                total_text = f"${venta['total']:.2f}"
+                total_text = f"{monto(venta['total'])}"
 
             self.tabla_ventas.insert(
                 "", END,
@@ -1004,8 +1038,10 @@ class ReportForm(ttk.Frame):
         # Tabla de productos
         ttk.Label(
             main_frame,
-            text="Productos",
-            font=("Segoe UI", 18, "bold")
+            text="Productos" if details else
+            "Productos (esta venta no tiene productos registrados)",
+            font=("Segoe UI", 18, "bold"),
+            foreground="" if details else "#c0392b"
         ).pack(anchor=W, pady=(0, 10))
 
         # Estilo para la tabla de detalles
@@ -1047,8 +1083,8 @@ class ReportForm(ttk.Frame):
                 values=(
                     detail['producto'],
                     detail['cantidad'],
-                    f"${detail['precio']:.2f}",
-                    f"${detail['subtotal']:.2f}"
+                    f"{monto(detail['precio'])}",
+                    f"{monto(detail['subtotal'])}"
                 ),
                 tags=('evenrow' if i % 2 == 0 else 'oddrow',)
             )
@@ -1075,7 +1111,7 @@ class ReportForm(ttk.Frame):
 
         ttk.Label(
             total_frame,
-            text=f"${sale_total:,.2f}",
+            text=f"{monto(sale_total)}",
             font=("Segoe UI", 25, "bold"),
             bootstyle="success"
         ).pack(side=RIGHT, padx=(20, 0))
@@ -1083,6 +1119,13 @@ class ReportForm(ttk.Frame):
         # Frame para botones
         buttons_frame = ttk.Frame(main_frame)
         buttons_frame.pack(pady=(15, 0))
+
+        # Qué sale en el ticket lo elige cada negocio
+        ttk.Button(
+            main_frame, text="⚙ Personalizar qué sale en el ticket",
+            bootstyle="info-link",
+            command=lambda: show_ticket_dialog(detail_window)
+        ).pack(pady=(8, 0))
 
         # Botón: Exportar Ticket
         ttk.Button(

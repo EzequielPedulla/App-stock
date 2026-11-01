@@ -300,6 +300,7 @@ class TestExportService:
         filename = export_service.export_sale_ticket_to_pdf(
             sale_id=1,
             sale_date='2024-01-15 10:30:00',
+            payment_method='efectivo',
             sale_total=8.50,
             sale_paid=10.00,
             sale_change=1.50,

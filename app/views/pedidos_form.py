@@ -2,6 +2,7 @@ import tkinter as tk
 from datetime import date, datetime, timedelta
 
 import ttkbootstrap as ttk
+from ..utils import monto as _monto, texto_monto
 from ttkbootstrap.constants import *
 from tkinter import messagebox
 
@@ -21,7 +22,7 @@ REPETIR_TEXTO = {'no': 'No se repite', 'semanal': 'Cada semana',
 
 def money(valor: float) -> str:
     """Los pedidos los ven y cargan todos los empleados: sin tapar."""
-    return f"${valor:.2f}"
+    return _monto(valor)
 
 
 class PedidosForm(ttk.Frame):
@@ -93,6 +94,11 @@ class PedidosForm(ttk.Frame):
         cuerpo = ttk.Frame(self)
         cuerpo.pack(fill=BOTH, expand=True)
 
+        # El panel de la derecha se empaqueta primero: en un monitor chico
+        # es la lista de la izquierda la que se achica, no este panel.
+        der = ttk.Frame(cuerpo)
+        der.pack(side=RIGHT, fill=Y)
+
         izq = ttk.Frame(cuerpo)
         izq.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 12))
         cols = ("fecha", "proveedor", "estimado", "estado", "detalle")
@@ -115,16 +121,14 @@ class PedidosForm(ttk.Frame):
         self.tree.tag_configure('recibido', foreground='#1e8449')
         self.tree.tag_configure('cancelado', foreground='#7b8794')
 
-        der = ttk.Frame(cuerpo)
-        der.pack(side=LEFT, fill=Y)
         ttk.Label(der, text="Plata necesaria por día",
                   font=("Segoe UI", 18, "bold"), foreground="#2c3e50"
                   ).pack(anchor=W, pady=(0, 6))
         self.dias_tree = ttk.Treeview(
             der, columns=("dia", "pedidos", "monto"), show="headings",
             height=12, selectmode="none")
-        for col, texto, ancho in (("dia", "Día", 150), ("pedidos", "Pedidos", 115),
-                                  ("monto", "Aprox.", 140)):
+        for col, texto, ancho in (("dia", "Día", 140), ("pedidos", "Pedidos", 95),
+                                  ("monto", "Aprox.", 130)):
             self.dias_tree.heading(col, text=texto, anchor="center")
             self.dias_tree.column(col, width=ancho, anchor="center")
         self.dias_tree.pack(fill=Y)
@@ -282,7 +286,7 @@ class PedidosForm(ttk.Frame):
         monto = ttk.Entry(main, font=("Segoe UI", 16))
         monto.pack(fill=X, pady=(0, 10))
         if editando and pedido['monto_estimado']:
-            monto.insert(0, f"{pedido['monto_estimado']:.2f}")
+            monto.insert(0, texto_monto(pedido['monto_estimado']))
 
         etiqueta("Se repite")
         repetir = ttk.Combobox(
@@ -372,7 +376,7 @@ class PedidosForm(ttk.Frame):
         monto.pack(fill=X, pady=(0, 12))
         # Se sugiere el monto aproximado (se corrige si fue otro).
         if pedido['monto_estimado']:
-            monto.insert(0, f"{pedido['monto_estimado']:.2f}")
+            monto.insert(0, texto_monto(pedido['monto_estimado']))
             monto.select_range(0, 'end')
         monto.focus()
 
@@ -465,7 +469,7 @@ class PedidosForm(ttk.Frame):
                     resto = max(total - efectivo - bolsillo, 0)
                     entradas['transferencia'].delete(0, 'end')
                     if resto:
-                        entradas['transferencia'].insert(0, f"{resto:.2f}")
+                        entradas['transferencia'].insert(0, texto_monto(resto))
             recalcular()
 
         def tecla_transferencia(event=None):

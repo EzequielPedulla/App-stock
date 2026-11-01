@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.utils import monto
+
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from reportlab.lib import colors
@@ -30,6 +32,9 @@ import io
 
 from ..utils import formatear_fecha_hora
 
+
+from xml.sax.saxutils import escape
+from .ticket_opciones import completar as completar_opciones_ticket
 
 class ExportService:
     """Servicio para exportar reportes a diferentes formatos."""
@@ -507,7 +512,10 @@ class ExportService:
         sale_total: float,
         sale_paid: float,
         sale_change: float,
-        details: list[dict[str, Any]]
+        details: list[dict[str, Any]],
+        opciones: dict = None,
+        pagos: list[dict[str, Any]] = None,
+        cliente: str = None
     ) -> str:
         """
         Exporta un ticket/recibo de venta individual a PDF, pensado para
@@ -523,10 +531,16 @@ class ExportService:
             sale_paid: Monto pagado
             sale_change: Cambio entregado
             details: Detalles de los productos vendidos
+            opciones: Qué mostrar en el ticket (ver ticket_opciones); si no
+                se pasan, se usan las de por defecto
+            pagos: Cómo se pagó, para ventas con pago dividido o fiado:
+                lista de {'method': str, 'amount': float}
+            cliente: Nombre del cliente al que se le fió (si hubo fiado)
 
         Returns:
             str: Ruta del archivo generado
         """
+        op = completar_opciones_ticket(opciones)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = self.output_dir / f"ticket_venta_{sale_id}_{timestamp}.pdf"
 
@@ -548,9 +562,9 @@ class ExportService:
             leading=9, textColor=colors.HexColor('#555555'))
         normal_style = ParagraphStyle(
             'TicketNormal', parent=styles['Normal'],
-            fontName='Helvetica', fontSize=8, leading=10)
+            fontName='Helvetica', fontSize=8.5, leading=10.5)
         celda_style = ParagraphStyle(
-            'TicketCelda', parent=normal_style, fontSize=6.8, leading=8.2)
+            'TicketCelda', parent=normal_style, fontSize=7.8, leading=9.4)
         celda_header_style = ParagraphStyle(
             'TicketCeldaHeader', parent=celda_style,
             fontName='Helvetica-Bold')
@@ -561,9 +575,23 @@ class ExportService:
             'TicketCeldaDerecha', parent=celda_style, alignment=TA_RIGHT)
         derecha_style = ParagraphStyle(
             'TicketDerecha', parent=normal_style, alignment=TA_RIGHT)
+        celda_nombre_style = ParagraphStyle(
+            'TicketCeldaNombre', parent=celda_style,
+            fontName='Helvetica-Bold')
+        celda_derecha_negrita = ParagraphStyle(
+            'TicketCeldaDerechaNegrita', parent=celda_style,
+            fontName='Helvetica-Bold', alignment=TA_RIGHT)
+        negrita_style = ParagraphStyle(
+            'TicketNegrita', parent=normal_style, fontName='Helvetica-Bold')
+        negrita_derecha_style = ParagraphStyle(
+            'TicketNegritaDerecha', parent=negrita_style, alignment=TA_RIGHT)
+        total_label_style = ParagraphStyle(
+            'TicketTotalEtiqueta', parent=normal_style,
+            fontName='Helvetica-Bold', fontSize=12.5, leading=15)
         total_style = ParagraphStyle(
             'TicketTotal', parent=normal_style,
-            fontName='Helvetica-Bold', fontSize=11, alignment=TA_RIGHT)
+            fontName='Helvetica-Bold', fontSize=12.5, alignment=TA_RIGHT,
+            leading=15)
         pie_style = ParagraphStyle(
             'TicketPie', parent=styles['Normal'],
             fontName='Helvetica-Oblique', fontSize=6.5,
@@ -574,7 +602,7 @@ class ExportService:
             'efectivo': 'Efectivo',
             'transferencia': 'Transferencia',
             'posnet': 'Posnet',
-            'fiado': 'Fiado (pendiente de cobro)',
+            'fiado': 'A cuenta (fiado)',
             'mixto': 'Pago dividido',
         }
 
@@ -593,82 +621,136 @@ class ExportService:
             story.append(Spacer(1, 1.5 * mm))
 
         # Encabezado
-        story.append(Paragraph("App-Stock", titulo_style))
-        story.append(Paragraph("Ticket de venta", subtitulo_style))
-        _agregar_linea(fuerte=True)
+        hay_encabezado = False
+        if op['negocio']:
+            story.append(Paragraph(escape(op['negocio']), titulo_style))
+            hay_encabezado = True
+        if op['linea_extra']:
+            story.append(Paragraph(escape(op['linea_extra']), subtitulo_style))
+            hay_encabezado = True
+        if op['mostrar_titulo']:
+            story.append(Paragraph("Ticket de venta", subtitulo_style))
+            hay_encabezado = True
+        if hay_encabezado:
+            _agregar_linea(fuerte=True)
 
         # Datos de la venta (el N° de venta/del día es interno, no se
         # muestra en el ticket: no le sirve al cliente)
-        story.append(Paragraph(f"Fecha: {sale_date}", normal_style))
-        story.append(Paragraph(
-            f"Pago: {metodo_labels.get(payment_method, 'Efectivo')}",
-            normal_style))
-        _agregar_linea(fuerte=False)
+        hay_datos = False
+        if op['mostrar_fecha']:
+            story.append(Paragraph(f"Fecha: {sale_date}", normal_style))
+            hay_datos = True
+        if op['mostrar_pago']:
+            story.append(Paragraph(
+                f"Pago: {metodo_labels.get(payment_method, 'Efectivo')}",
+                normal_style))
+            hay_datos = True
+        if hay_datos:
+            _agregar_linea(fuerte=False)
 
         # Tabla de productos: todas las celdas usan Paragraph (no strings
         # sueltos), así un nombre largo o un monto grande se acomodan en
         # una segunda línea en vez de pisar la columna de al lado.
-        col_producto = ancho_util * 0.28
-        col_cant = ancho_util * 0.15
-        col_precio = ancho_util * 0.285
-        col_subtotal = ancho_util * 0.285
-
-        products_data = [[
-            Paragraph('Producto', celda_header_style),
-            Paragraph('Ud.', celda_header_derecha_style),
-            Paragraph('P. Unit.', celda_header_derecha_style),
-            Paragraph('Subtot.', celda_header_derecha_style),
-        ]]
-        for detail in details:
-            products_data.append([
-                Paragraph(str(detail['producto']), celda_style),
-                Paragraph(str(detail['cantidad']), celda_derecha_style),
-                Paragraph(f"${detail['precio']:.2f}", celda_derecha_style),
-                Paragraph(f"${detail['subtotal']:.2f}", celda_derecha_style),
-            ])
-
-        products_table = Table(
-            products_data,
-            colWidths=[col_producto, col_cant, col_precio, col_subtotal]
-        )
-        products_table.setStyle(TableStyle([
+        # Cada producto en dos renglones (nombre completo y, abajo,
+        # "cantidad x precio" con el subtotal a la derecha): en papel de
+        # 58mm se lee mucho mejor que una tabla de cuatro columnas.
+        con_unit = op['mostrar_precio_unitario']
+        mitad = ancho_util * 0.62
+        filas = []
+        estilos = [
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('LINEBELOW', (0, 0), (-1, 0), 0.6, colors.black),
-            ('TOPPADDING', (0, 0), (-1, -1), 1.5),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 2.5),
             ('LEFTPADDING', (0, 0), (-1, -1), 0),
             ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-            # Un pequeño espacio entre columnas para que los montos no
-            # queden pegados al de al lado.
-            ('RIGHTPADDING', (0, 0), (2, -1), 4),
-            ('LEFTPADDING', (1, 0), (3, -1), 3),
-        ]))
-        story.append(products_table)
+            ('TOPPADDING', (0, 0), (-1, -1), 0),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+        ]
+        for detail in details:
+            nombre = escape(str(detail['producto']))
+            cantidad = detail['cantidad']
+            subtotal = Paragraph(f"{monto(detail['subtotal'])}",
+                                 celda_derecha_negrita)
+            if con_unit:
+                filas.append([Paragraph(nombre, celda_nombre_style), ''])
+                estilos.append(('SPAN', (0, len(filas) - 1),
+                                (1, len(filas) - 1)))
+                filas.append([Paragraph(
+                    f"{cantidad} x {monto(detail['precio'])}", celda_style),
+                    subtotal])
+            else:
+                filas.append([Paragraph(f"{cantidad} x {nombre}",
+                                        celda_nombre_style), subtotal])
+            estilos.append(('BOTTOMPADDING', (0, len(filas) - 1),
+                            (1, len(filas) - 1), 4))
+        if filas:
+            products_table = Table(filas, colWidths=[mitad,
+                                                     ancho_util - mitad])
+            products_table.setStyle(TableStyle(estilos))
+            story.append(products_table)
         _agregar_linea(fuerte=False)
 
-        # Totales: apilados y alineados a la derecha, como en un ticket real.
-        story.append(Paragraph(f"TOTAL: ${sale_total:.2f}", total_style))
+        # Totales: etiqueta a la izquierda, monto a la derecha, siempre
+        # alineados. Se ve cuánto es, cuánto pagó y cuánto quedó pendiente.
+        nombres_pago = {'efectivo': 'Efectivo',
+                        'transferencia': 'Transferencia',
+                        'posnet': 'Posnet', 'fiado': 'A cuenta (fiado)'}
+        pagos = [pg for pg in (pagos or []) if float(pg['amount']) > 0.005]
+        a_cuenta = 0.0
         if payment_method == 'fiado':
-            story.append(Paragraph(
-                "Sin cobrar (fiado)", derecha_style))
+            a_cuenta = sale_total
+        elif pagos:
+            a_cuenta = sum(float(pg['amount']) for pg in pagos
+                           if pg['method'] == 'fiado')
+        if payment_method == 'fiado' or (payment_method == 'mixto' and pagos):
+            pagado = sale_total - a_cuenta
         else:
-            story.append(Paragraph(f"Pagado: ${sale_paid:.2f}", derecha_style))
-            if payment_method == 'mixto' and sale_total - sale_paid > 0.005:
-                story.append(Paragraph(
-                    f"A cuenta (fiado): ${sale_total - sale_paid:.2f}",
-                    derecha_style))
-            if sale_change > 0.005:
-                story.append(Paragraph(
-                    f"Vuelto: ${sale_change:.2f}", derecha_style))
+            pagado = sale_paid
+        filas_tot = [("TOTAL", f"{monto(sale_total)}", total_label_style,
+                      total_style)]
+        mostrar_pago = op['mostrar_pagado_vuelto']
+        if mostrar_pago or a_cuenta > 0.005:
+            if payment_method == 'mixto' and pagos and mostrar_pago:
+                for pg in pagos:
+                    if pg['method'] == 'fiado':
+                        continue
+                    filas_tot.append((
+                        nombres_pago.get(pg['method'], pg['method']),
+                        f"{monto(float(pg['amount']))}",
+                        normal_style, derecha_style))
+            if mostrar_pago:
+                filas_tot.append(("Pagó", f"{monto(max(pagado, 0))}",
+                                  negrita_style, negrita_derecha_style))
+                if sale_change > 0.005:
+                    filas_tot.append(("Vuelto", f"{monto(sale_change)}",
+                                      normal_style, derecha_style))
+            if a_cuenta > 0.005:
+                filas_tot.append(("Queda a deber", f"{monto(a_cuenta)}",
+                                  negrita_style, negrita_derecha_style))
+        tabla_tot = Table(
+            [[Paragraph(l, sl), Paragraph(v, sv)]
+             for l, v, sl, sv in filas_tot],
+            colWidths=[ancho_util * 0.55, ancho_util * 0.45])
+        tabla_tot.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 0),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+            ('TOPPADDING', (0, 0), (-1, -1), 1),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
+        ]))
+        story.append(tabla_tot)
+        if a_cuenta > 0.005 and cliente:
+            story.append(Spacer(1, 1.5 * mm))
+            story.append(Paragraph(f"Cliente: {escape(cliente)}", normal_style))
 
         _agregar_linea(fuerte=True)
 
         # Pie de página
-        story.append(Paragraph("¡Gracias por su compra!", subtitulo_style))
-        story.append(Paragraph(
-            f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
-            pie_style
-        ))
+        if op['pie']:
+            story.append(Paragraph(escape(op['pie']), subtitulo_style))
+        if op['mostrar_generado']:
+            story.append(Paragraph(
+                f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+                pie_style
+            ))
 
         # La impresora es de rollo continuo, pero reportlab necesita un
         # tamaño de página fijo de antemano. En vez de adivinar el alto

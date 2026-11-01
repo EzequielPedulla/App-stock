@@ -480,3 +480,109 @@ def test_si_una_parte_quedo_en_caja_cerrada_no_se_deshace_nada(db):
     assert db.deshacer_recepcion(pid) is False
     assert db.get_pedido(pid)['estado'] == 'recibido'
     assert len(db.get_caja_movimientos(ses['id'])) == 2
+
+
+# ----- ajustes de saldo y aviso de deudas viejas -----
+
+def test_ajuste_suma_y_resta_al_saldo(db):
+    cid = db.add_cliente('Ana', saldo_inicial=1000.0)
+    db.add_ajuste_cliente(cid, 500.0, 'El cuaderno dice más')
+    assert db.get_cliente(cid)['saldo'] == 1500.0
+    db.add_ajuste_cliente(cid, -300.0, 'Pagó y no se anotó')
+    c = db.get_cliente(cid)
+    assert c['saldo'] == 1200.0
+    assert c['total_ajustes'] == 200.0
+
+
+def test_ajuste_anulado_no_cuenta_pero_queda_registrado(db):
+    cid = db.add_cliente('Ana', saldo_inicial=100.0)
+    aid = db.add_ajuste_cliente(cid, 50.0, 'error')
+    assert db.anular_ajuste_cliente(aid) is True
+    assert db.get_cliente(cid)['saldo'] == 100.0
+    ajustes = db.get_ajustes_cliente(cid)
+    assert len(ajustes) == 1 and ajustes[0]['anulado'] == 1
+    assert db.anular_ajuste_cliente(aid) is False      # ya estaba anulado
+
+
+def test_ajuste_no_toca_la_caja(db):
+    cid = db.add_cliente('Ana')
+    antes = db.execute_query("SELECT COUNT(*) AS n FROM caja_movimientos")[0]['n']
+    db.add_ajuste_cliente(cid, 80.0, 'ajuste')
+    despues = db.execute_query("SELECT COUNT(*) AS n FROM caja_movimientos")[0]['n']
+    assert antes == despues
+
+
+def test_cliente_con_ajuste_no_se_borra(db):
+    cid = db.add_cliente('Ana')
+    db.add_ajuste_cliente(cid, 10.0, 'x')
+    assert db.delete_cliente(cid) is False
+
+
+def test_dias_sin_pagar_desde_el_ultimo_pago(db):
+    from datetime import datetime, timedelta
+    cid = db.add_cliente('Ana', saldo_inicial=500.0)
+    hace_40 = (datetime.now() - timedelta(days=40)).strftime('%Y-%m-%d %H:%M:%S')
+    db.cursor.execute(
+        "INSERT INTO pagos_cliente (cliente_id, monto, forma_pago, fecha, nota) "
+        "VALUES (?, 10, 'efectivo', ?, '')", (cid, hace_40))
+    db.connection.commit()
+    assert db.get_cliente(cid)['dias_sin_pagar'] == 40
+
+
+def test_dias_sin_pagar_sin_deuda_es_none(db):
+    cid = db.add_cliente('Ana')
+    assert db.get_cliente(cid)['dias_sin_pagar'] is None
+
+
+def test_dias_sin_pagar_nunca_pago_usa_la_primera_compra(db):
+    from datetime import datetime, timedelta
+    cid = db.add_cliente('Ana')
+    vieja = (datetime.now() - timedelta(days=65)).strftime('%Y-%m-%d %H:%M:%S')
+    db.add_sale(vieja, 100.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    assert db.get_cliente(cid)['dias_sin_pagar'] == 65
+
+
+# ----- "fiado actual" se reinicia al saldar la cuenta -----
+
+def _pago(db, cid, monto, fecha):
+    db.cursor.execute(
+        "INSERT INTO pagos_cliente (cliente_id, monto, forma_pago, fecha, nota) "
+        "VALUES (?, ?, 'efectivo', ?, '')", (cid, monto, fecha))
+    db.connection.commit()
+
+
+def test_fiado_actual_vuelve_a_cero_al_saldar(db):
+    cid = db.add_cliente('Ana')
+    db.add_sale('2026-10-01 10:00:00', 100.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    _pago(db, cid, 100.0, '2026-10-05 10:00:00')
+    c = db.get_cliente(cid)
+    assert (c['ciclo_fiado'], c['ciclo_pagado'], c['saldo']) == (0.0, 0.0, 0.0)
+    assert c['total_fiado'] == 100.0 and c['total_pagado'] == 100.0   # histórico
+    assert c['saldada_desde'].startswith('2026-10-05')
+
+
+def test_fiado_actual_cuenta_solo_lo_posterior_a_saldar(db):
+    cid = db.add_cliente('Ana')
+    db.add_sale('2026-10-01 10:00:00', 100.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    _pago(db, cid, 100.0, '2026-10-05 10:00:00')
+    db.add_sale('2026-10-10 10:00:00', 80.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    _pago(db, cid, 30.0, '2026-10-12 10:00:00')
+    c = db.get_cliente(cid)
+    assert (c['ciclo_fiado'], c['ciclo_pagado'], c['saldo']) == (80.0, 30.0, 50.0)
+    assert c['total_fiado'] == 180.0
+
+
+def test_cuenta_con_deuda_sin_pagos_no_reinicia(db):
+    cid = db.add_cliente('Ana', saldo_inicial=500.0)
+    db.add_sale('2026-10-01 10:00:00', 100.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    c = db.get_cliente(cid)
+    assert c['ciclo_fiado'] == 600.0 and c['saldada_desde'] is None
+
+
+def test_pago_de_mas_deja_a_favor_en_el_nuevo_periodo(db):
+    cid = db.add_cliente('Ana')
+    db.add_sale('2026-10-01 10:00:00', 100.0, 0.0, 0.0, 'fiado', None, cliente_id=cid)
+    _pago(db, cid, 130.0, '2026-10-05 10:00:00')
+    c = db.get_cliente(cid)
+    assert c['saldo'] == -30.0
+    assert c['ciclo_fiado'] - c['ciclo_pagado'] == c['saldo']

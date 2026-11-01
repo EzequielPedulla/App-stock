@@ -52,7 +52,7 @@ def test_aviso_lista_atrasados_hoy_y_manana_pero_no_lo_lejano(ctrl):
     assert len(lineas) == 3
     titulos = [linea[0] for linea in lineas]
     assert titulos[0].startswith('⚠ Atrasados') and '1 pedido ' in titulos[0]
-    assert 'Hoy: 2 pedidos' in titulos[1] and '$5000.00' in titulos[1]
+    assert 'Hoy: 2 pedidos' in titulos[1] and '$5.000' in titulos[1]
     assert 'Mañana: 1 pedido' in titulos[2]
     assert 'Lejano SA' not in ' '.join(linea[1] for linea in lineas)
     assert lineas[0][2] is True and lineas[1][2] is False

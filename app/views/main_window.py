@@ -12,9 +12,11 @@ from .scrollable_frame import ScrollableFrame
 from .estilos import (
     fix_label_backgrounds, configurar_idioma, instalar_icono_en_dialogos,
     instalar_ajuste_dialogos, es_compacto, compactar_arboles,
-    partir_textos_largos, reducir_fuentes_grandes)
+    partir_textos_largos, reducir_fuentes_grandes, instalar_interaccion)
 from .owner_dialogs import pedir_clave, cambiar_clave
 from ..security import owner_lock
+from .. import sounds
+from .sonidos_dialog import show_sonidos_dialog
 from config import resource_path
 
 
@@ -47,6 +49,7 @@ class MainWindow(ttk.Window):
             pass
         instalar_icono_en_dialogos(ico)
         instalar_ajuste_dialogos()
+        instalar_interaccion(self)
 
     def _ajustar_tamano_inicial(self) -> None:
         """Usa la mayor parte de la pantalla disponible, sin superar un
@@ -151,11 +154,17 @@ class MainWindow(ttk.Window):
         self.cambiar_clave_button = ttk.Button(
             menu_container, text="🔑 Cambiar clave", bootstyle="info", width=16,
             command=lambda: cambiar_clave(self))
+        self.sonido_button = ttk.Button(
+            menu_container, bootstyle="secondary", width=16,
+            command=self._toggle_sonidos)
+        self._actualizar_boton_sonido()
         self.lock_button = ttk.Button(
             menu_container, text="🔒 Modo dueño", bootstyle="warning", width=16,
             command=self._toggle_modo_dueno)
         self.lock_button.pack(fill=X, padx=20, pady=(0, 20), side=BOTTOM,
                               before=self._menu_spacer)
+        self.sonido_button.pack(fill=X, padx=20, pady=(0, 8), side=BOTTOM,
+                                before=self._menu_spacer)
 
         # Frame principal con fondo blanco puro
         self.frame_contenido = tk.Frame(self, bg="white")
@@ -246,6 +255,14 @@ class MainWindow(ttk.Window):
     def _revisar_autobloqueo(self) -> None:
         owner_lock.check_autolock()
         self.after(10_000, self._revisar_autobloqueo)
+
+    def _actualizar_boton_sonido(self) -> None:
+        self.sonido_button.configure(
+            text="🔔 Sonidos" if sounds.esta_activado()
+            else "🔕 Sonidos (no)")
+
+    def _toggle_sonidos(self) -> None:
+        show_sonidos_dialog(self, self._actualizar_boton_sonido)
 
     def _toggle_modo_dueno(self) -> None:
         if owner_lock.unlocked:

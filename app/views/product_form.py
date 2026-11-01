@@ -11,37 +11,34 @@ class ProductForm(ttk.Frame):
     def _create_widgets(self):
         # Título del formulario
         self.title_label = ttk.Label(self, text="Agregar Producto",
-                                     font=("Segoe UI", 20, "bold"))
-        self.title_label.grid(row=0, column=0, columnspan=2,
-                              pady=(0, 20), sticky='w')
+                                     font=("Segoe UI", 22, "bold"))
+        self.title_label.grid(row=0, column=0, columnspan=4,
+                              pady=(0, 8), sticky='w')
 
-        # Configurar el grid
-        self.columnconfigure(1, weight=1)
+        # Dos campos por fila (código y nombre / precio y stock): así el
+        # formulario ocupa poco alto y la lista de productos queda a la
+        # vista, también en monitores chicos.
+        self.columnconfigure(1, weight=3)
+        self.columnconfigure(3, weight=2)
 
-        # Campos del formulario
-        ttk.Label(self, text="Código de barras",
-                  font=("Segoe UI", 15)).grid(row=1, column=0, pady=10, sticky='w')
-        self.barcode_entry = ttk.Entry(self)
-        self.barcode_entry.grid(row=1, column=1, padx=(20, 0), sticky='ew')
-
-        ttk.Label(self, text="Nombre",
-                  font=("Segoe UI", 15)).grid(row=2, column=0, pady=10, sticky='w')
-        self.name_entry = ttk.Entry(self)
-        self.name_entry.grid(row=2, column=1, padx=(20, 0), sticky='ew')
-
-        ttk.Label(self, text="Precio",
-                  font=("Segoe UI", 15)).grid(row=3, column=0, pady=10, sticky='w')
-        self.price_entry = ttk.Entry(self, width=15)
-        self.price_entry.grid(row=3, column=1, padx=(20, 0), sticky='w')
-
-        ttk.Label(self, text="Stock",
-                  font=("Segoe UI", 15)).grid(row=4, column=0, pady=10, sticky='w')
-        self.stock_entry = ttk.Entry(self, width=15)
-        self.stock_entry.grid(row=4, column=1, padx=(20, 0), sticky='w')
+        # Cada campo: etiqueta, entrada grande y, debajo, el texto de error
+        # (reservado siempre, así el formulario no "salta" al validar).
+        self._errores = {}
+        self.barcode_entry = self._campo(
+            1, 0, "Código de barras", "Escaneá o escribí el código")
+        self.name_entry = self._campo(
+            1, 2, "Nombre", "Ej: GASEOSA COLA 2.25L")
+        self.price_entry = self._campo(
+            3, 0, "Precio ($)", "Ej: 1500 o 1500,50",
+            filtro=lambda t: all(c in "0123456789.,$ " for c in t))
+        self.stock_entry = self._campo(
+            3, 2, "Stock (opcional)", "Cantidad en el local, ej: 12",
+            filtro=lambda t: all(c in "-0123456789" for c in t))
 
         # Frame para los botones
         frame_botones = ttk.Frame(self)
-        frame_botones.grid(row=5, column=1, pady=20, sticky='e')
+        frame_botones.grid(row=5, column=0, columnspan=4, pady=(8, 0),
+                           sticky='e')
 
         self.edit_button = ttk.Button(frame_botones, text="Editar",
                                       bootstyle="warning", width=15, state="enabled")
@@ -68,6 +65,57 @@ class ProductForm(ttk.Frame):
                       self.price_entry, self.stock_entry):
             entry.bind('<Return>', lambda e: self.save_button.invoke())
 
+    def _campo(self, fila, columna, titulo, ayuda, filtro=None):
+        """Crea un campo: etiqueta, entrada grande y, debajo, el mensaje de
+        ayuda (que se vuelve el error en rojo si el dato está mal)."""
+        ttk.Label(self, text=titulo, font=("Segoe UI", 15, "bold")
+                  ).grid(row=fila, column=columna, sticky='w', pady=(4, 0),
+                         padx=(0 if columna == 0 else 24, 0))
+        entry = ttk.Entry(self, font=("Segoe UI", 17))
+        entry.grid(row=fila, column=columna + 1, padx=(12, 0), pady=(4, 0),
+                   ipady=3, sticky='ew')
+        error = ttk.Label(self, text=ayuda, font=("Segoe UI", 12),
+                          foreground="#7b8794")
+        error.grid(row=fila + 1, column=columna + 1, padx=(14, 0),
+                   sticky='w')
+        self._errores[entry] = (error, ayuda)
+        if filtro:
+            # Solo deja escribir lo que tiene sentido en el campo
+            entry.configure(validate='key', validatecommand=(
+                self.register(lambda t, f=filtro: f(t)), '%P'))
+        # Al escribir se saca el rojo del campo
+        entry.bind('<KeyRelease>', lambda e, en=entry: self._limpiar_error(en),
+                   add='+')
+        return entry
+
+    def _limpiar_error(self, entry) -> None:
+        label, ayuda = self._errores[entry]
+        entry.configure(bootstyle="default")
+        label.configure(text=ayuda, foreground="#7b8794")
+
+    def mostrar_errores(self, errores: dict) -> None:
+        """Marca en rojo cada campo con error y escribe qué está mal; deja
+        el cursor en el primero. `errores`: barcode/name/price/stock -> texto."""
+        campos = {'barcode': self.barcode_entry, 'name': self.name_entry,
+                  'price': self.price_entry, 'stock': self.stock_entry}
+        primero = None
+        for entry in campos.values():
+            self._limpiar_error(entry)
+        for clave, entry in campos.items():
+            if clave in errores:
+                label, _ = self._errores[entry]
+                entry.configure(bootstyle="danger")
+                label.configure(text="⚠ " + errores[clave],
+                                foreground="#c0392b")
+                primero = primero or entry
+        if primero:
+            primero.focus_set()
+            primero.select_range(0, 'end')
+
+    def limpiar_errores(self) -> None:
+        for entry in self._errores:
+            self._limpiar_error(entry)
+
     def get_product_data(self):
         return {
             'barcode': self.barcode_entry.get(),
@@ -83,6 +131,7 @@ class ProductForm(ttk.Frame):
         self.stock_entry.delete(0, 'end')
         self.set_editing_mode(False)
         self.set_action_buttons_state("disabled")
+        self.limpiar_errores()
         # Asegurar que esté habilitado al limpiar
         self.barcode_entry.configure(state='normal')
 
@@ -103,7 +152,7 @@ class ProductForm(ttk.Frame):
         Args:
             state: El estado de los botones ("normal" o "disabled").
         """
-        button_state = "normal" if state else "disabled"
+        button_state = "normal" if state == "normal" else "disabled"
         self.edit_button.configure(state=button_state)
         self.delete_button.configure(state=button_state)
 

@@ -1,11 +1,16 @@
-"""Controlador del cuaderno de fiados (clientes, deudas y pagos)."""
+"""Controlador de fiados (clientes, deudas y pagos)."""
 
 from typing import Any
 from tkinter import messagebox
 
 from ..models.database import Database
 from ..security import owner_lock
+from ..utils import monto as moneda
 from ..views.cliente_dialogs import show_cliente_form
+
+
+# Un cliente que debe y hace más de estos días que no paga se resalta
+DIAS_ALERTA_DEUDA = 30
 
 
 class ClientesApi:
@@ -39,12 +44,12 @@ class ClientesApi:
             return True
         if owner_lock.unlocked:
             detalle = (
-                f"{cliente['nombre']} debe ${cliente['saldo']:.2f} y con este "
-                f"fiado de ${monto:.2f} pasaría a deber ${nuevo_saldo:.2f}.\n"
-                f"Su límite es ${limite:.2f}.")
+                f"{cliente['nombre']} debe {moneda(cliente['saldo'])} y con este "
+                f"fiado de {moneda(monto)} pasaría a deber {moneda(nuevo_saldo)}.\n"
+                f"Su límite es {moneda(limite)}.")
         else:
             detalle = (
-                f"Con este fiado de ${monto:.2f}, {cliente['nombre']} "
+                f"Con este fiado de {moneda(monto)}, {cliente['nombre']} "
                 "pasaría su límite de fiado.")
         return messagebox.askyesno(
             "Límite superado", detalle + "\n\n¿Fiar igual?", parent=parent)
@@ -81,8 +86,11 @@ class FiadosController:
         todos = self.db.get_clientes()
         total_deuda = sum(c['saldo'] for c in todos if c['saldo'] > 0.005)
         con_deuda = sum(1 for c in todos if c['saldo'] > 0.005)
-        self.form.load_clientes(clientes)
-        self.form.update_summary(total_deuda, con_deuda)
+        viejos = sum(1 for c in todos
+                     if (c['dias_sin_pagar'] or 0) >= DIAS_ALERTA_DEUDA)
+        self.form.load_clientes(clientes, DIAS_ALERTA_DEUDA)
+        self.form.update_summary(total_deuda, con_deuda, viejos,
+                                 DIAS_ALERTA_DEUDA)
 
     def _cliente_seleccionado(self):
         sel = self.form.tree.selection()
@@ -137,7 +145,7 @@ class FiadosController:
         if cliente['saldo'] > 0.005:
             messagebox.showwarning(
                 "Tiene deuda",
-                f"{cliente['nombre']} todavía debe ${cliente['saldo']:.2f}.\n"
+                f"{cliente['nombre']} todavía debe {moneda(cliente['saldo'])}.\n"
                 "Registrá el pago antes de darlo de baja.")
             return False
         if not messagebox.askyesno(
@@ -168,7 +176,7 @@ class FiadosController:
             movimientos.append({
                 'fecha': '0000-00-00 00:00:00',
                 'tipo': 'Saldo anterior',
-                'detalle': 'Deuda que ya estaba anotada en el cuaderno',
+                'detalle': 'Deuda que ya estaba anotada antes de usar la app',
                 'monto': float(cliente['saldo_inicial']),
                 'cuenta': True,
                 'pago_id': None,
@@ -178,7 +186,7 @@ class FiadosController:
             activa = v['status'] != 'cancelled'
             detalle = f"Venta N° {v['id']}: {v['productos']}"
             if v['fiado'] < v['total'] - 0.005:
-                detalle += f" (fiado ${v['fiado']:.2f} de ${v['total']:.2f})"
+                detalle += f" (fiado {moneda(v['fiado'])} de {moneda(v['total'])})"
             movimientos.append({
                 'fecha': v['date'],
                 'tipo': 'Compra fiada' if activa else 'Compra anulada',
@@ -202,12 +210,26 @@ class FiadosController:
                 'forma_pago': p['forma_pago'],
                 'nota': p['nota'],
             })
+        for a in self.db.get_ajustes_cliente(cliente_id):
+            anulado = bool(a['anulado'])
+            movimientos.append({
+                'fecha': a['fecha'],
+                'tipo': 'Ajuste anulado' if anulado else 'Ajuste',
+                'detalle': a['motivo'],
+                'monto': float(a['monto']),
+                'cuenta': not anulado,
+                'pago_id': None,
+                'ajuste_id': None if anulado else a['id'],
+            })
         movimientos.sort(key=lambda m: m['fecha'])
         saldo = 0.0
         for m in movimientos:
             if m['cuenta']:
                 saldo += m['monto']
             m['saldo'] = round(saldo, 2)
+            # El movimiento que dejó la cuenta saldada (en 0 o a favor)
+            m['saldo_cero'] = bool(
+                m['cuenta'] and saldo <= 0.005 and m['monto'] != 0)
         movimientos.reverse()
         return {'cliente': cliente, 'movimientos': movimientos}
 
@@ -244,6 +266,29 @@ class FiadosController:
                 "Caja cerrada",
                 "El pago quedó anotado en la cuenta del cliente, pero la "
                 "caja de hoy ya está cerrada, así que no se sumó a Caja.")
+        self.refresh()
+        return True
+
+    def ajustar_saldo(self, cliente_id: int, monto: float,
+                      motivo: str) -> bool:
+        """Corrige la deuda de un cliente (+ la sube, - la baja) dejando
+        anotado el motivo."""
+        try:
+            self.db.add_ajuste_cliente(cliente_id, monto, motivo)
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo guardar el ajuste: {e}")
+            return False
+        self.refresh()
+        return True
+
+    def anular_ajuste(self, ajuste_id: int) -> bool:
+        if not messagebox.askyesno(
+                "Confirmar",
+                "¿Anular este ajuste? La deuda vuelve a como estaba antes "
+                "de ajustarla (el ajuste queda en el historial como "
+                "anulado)."):
+            return False
+        self.db.anular_ajuste_cliente(ajuste_id)
         self.refresh()
         return True
 

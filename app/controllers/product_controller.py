@@ -1,6 +1,8 @@
 from ..models.product import Product
 from ..models.database import Database
 from tkinter import messagebox
+from .. import sounds
+from ..services.validacion_productos import validar_producto
 
 
 class ProductController:
@@ -28,35 +30,48 @@ class ProductController:
     def save_product(self):
         try:
             data = self.product_form.get_product_data()
+            is_editing = bool(
+                self.selected_product and self.product_form.editing_mode)
 
-            # Validar datos (el stock es opcional, por defecto 0)
-            if not all([data['barcode'], data['name'], data['price']]):
-                messagebox.showerror(
-                    "Error", "Código de barras, nombre y precio son obligatorios")
-                return
+            # Validar todos los campos y marcar los que estén mal
+            limpio, errores = validar_producto(
+                data['barcode'], data['name'], data['price'], data['stock'],
+                editando=is_editing)
+
+            # Un producto viejo puede tener un código que hoy no pasaría la
+            # validación: si no se lo toca, no se le reclama.
+            if (is_editing and
+                    data['barcode'].strip() == self.selected_product.barcode):
+                errores.pop('barcode', None)
+                limpio['barcode'] = self.selected_product.barcode
 
             # Verificar si el código de barras ya existe. Al agregar un
             # producto nuevo siempre hay que chequearlo; al editar, solo si
             # se cambió el código (si no, encontraría el propio producto).
-            is_editing = self.selected_product and self.product_form.editing_mode
-            barcode_changed = not is_editing or data['barcode'] != self.selected_product.barcode
+            if 'barcode' not in errores:
+                barcode_changed = (
+                    not is_editing
+                    or limpio['barcode'] != self.selected_product.barcode)
+                if barcode_changed and self.db.get_product_by_barcode(
+                        limpio['barcode']):
+                    errores['barcode'] = (
+                        "Ya existe un producto con ese código de barras.")
 
-            if barcode_changed and self.db.get_product_by_barcode(data['barcode']):
-                messagebox.showerror(
-                    "Error", "Ya existe un producto con ese código de barras")
+            if errores:
+                self.product_form.mostrar_errores(errores)
+                sounds.alerta()
                 return
 
-            # Crear producto
             product = Product(
-                barcode=data['barcode'],
-                name=data['name'],
-                price=float(data['price']),
-                stock=int(data['stock']) if data['stock'] else 0,
-                id=self.selected_product.id if self.selected_product and self.product_form.editing_mode else None
+                barcode=limpio['barcode'],
+                name=limpio['name'].upper(),
+                price=limpio['price'],
+                stock=limpio['stock'],
+                id=self.selected_product.id if is_editing else None
             )
 
             # Guardar o actualizar
-            if self.selected_product and self.product_form.editing_mode:
+            if is_editing:
                 self.db.update_product(product)
             else:
                 self.db.add_product(product)
@@ -66,16 +81,8 @@ class ProductController:
             self.selected_product = None
             self.load_products()
             self.product_form.set_action_buttons_state("disabled")
+            sounds.ok()
 
-        except ValueError as e:
-            if "could not convert string to float" in str(e):
-                messagebox.showerror(
-                    "Error", "El precio debe ser un número válido")
-            elif "could not convert string to int" in str(e):
-                messagebox.showerror(
-                    "Error", "El stock debe ser un número entero válido")
-            else:
-                messagebox.showerror("Error", str(e))
         except Exception as e:
             messagebox.showerror("Error", str(e))
 
@@ -114,7 +121,7 @@ class ProductController:
     def start_edit(self):
         if not self.selected_product:
             messagebox.showerror(
-                "Error", "Por favor seleccione un producto para editar")
+                "Error", "Seleccioná un producto para editar")
             return
 
         try:
@@ -140,7 +147,7 @@ class ProductController:
 
     def delete_product(self):
         if not self.selected_product:
-            messagebox.showerror("Error", "Por favor seleccione un producto")
+            messagebox.showerror("Error", "Seleccioná un producto")
             return
 
         try:

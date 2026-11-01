@@ -2,11 +2,16 @@
 
 from typing import Any
 from tkinter import messagebox
+from ..services import ticket_opciones
 import os
 
 from ..models.database import Database
 from ..services.export_service import ExportService
 
+
+_ETIQUETAS_METODO = {
+    'efectivo': 'Efectivo', 'transferencia': 'Transferencia',
+    'posnet': 'Posnet', 'fiado': 'Fiado', 'mixto': 'Mixto'}
 
 class ReportController:
     """Controlador para gestionar reportes y exportaciones."""
@@ -109,12 +114,30 @@ class ReportController:
             list: Lista de ventas con sus datos
         """
         query = """
-            SELECT id, date, total, paid, `change`, status, payment_method
-            FROM sales
-            ORDER BY date DESC
+            SELECT s.id, s.date, s.total, s.paid, s.`change`, s.status,
+                   s.payment_method, c.nombre AS cliente
+            FROM sales s LEFT JOIN clientes c ON c.id = s.cliente_id
+            ORDER BY s.date DESC
         """
-        result = self.db.execute_query(query)
-        return result if result else []
+        result = self.db.execute_query(query) or []
+        # Cómo se pagó cada venta, en palabras: una venta con pago dividido
+        # muestra los métodos que la componen y una fiada, a quién.
+        partes = {}
+        for p in self.db.execute_query(
+                "SELECT sale_id, payment_method FROM sale_payments "
+                "ORDER BY id") or []:
+            partes.setdefault(p['sale_id'], []).append(p['payment_method'])
+        for v in result:
+            metodo = v['payment_method'] or 'efectivo'
+            if metodo == 'mixto' and partes.get(v['id']):
+                v['metodo_texto'] = " + ".join(
+                    _ETIQUETAS_METODO.get(m, m) for m in partes[v['id']])
+            elif metodo == 'fiado':
+                v['metodo_texto'] = ("Fiado · " + v['cliente'] if v['cliente']
+                                     else "Fiado (sin cliente)")
+            else:
+                v['metodo_texto'] = _ETIQUETAS_METODO.get(metodo, 'Efectivo')
+        return result
 
     def get_resumen_metodos(self, fecha: str) -> dict:
         """Cantidad de pagos y total por método de pago para un día, con
@@ -181,10 +204,12 @@ class ReportController:
         item = self.report_form.tabla_ventas.item(selected[0])
         sale_id = item['values'][0]  # El ID está en la primera columna
         sale_date = item['values'][1]
-        sale_total_str = item['values'][3]  # Viene como "$X.XX"
 
-        # Extraer el valor numérico del total (quitar el $ y convertir)
-        sale_total = float(sale_total_str.replace('$', '').replace(',', ''))
+        # El total se lee de la base (no del texto de la tabla, que lleva
+        # formato de pesos y a veces la leyenda de anulada).
+        fila = self.db.execute_query(
+            "SELECT total FROM sales WHERE id = ?", (sale_id,))
+        sale_total = float(fila[0]['total']) if fila else 0.0
 
         # Método de pago actual: se consulta a la base (no el texto de la
         # tabla) para tener siempre el valor crudo ('efectivo', 'mixto', etc.)
@@ -195,12 +220,10 @@ class ReportController:
         # Obtener los detalles de la venta
         details = self._get_sale_details(sale_id)
 
-        if details:
-            self.report_form.show_sale_detail(
-                sale_id, sale_date, sale_total, payment_method, details)
-        else:
-            messagebox.showinfo(
-                "Sin detalles", "No se encontraron detalles para esta venta.")
+        # Se abre aunque no tenga productos registrados (así se puede ver y
+        # corregir cómo se pagó); la ventana avisa que no hay productos.
+        self.report_form.show_sale_detail(
+            sale_id, sale_date, sale_total, payment_method, details)
 
     def update_sale_payment_method(self, sale_id: int, payment_method: str,
                                    cliente_id: int = None) -> None:
@@ -303,7 +326,8 @@ class ReportController:
         details: list[dict[str, Any]]
     ) -> None:
         """
-        Exporta un ticket individual de venta a PDF.
+        Exporta un ticket individual de venta a PDF, con lo que el negocio
+        eligió mostrar (Personalizar ticket).
 
         Args:
             sale_id: ID de la venta
@@ -315,9 +339,17 @@ class ReportController:
             details: Detalles de productos vendidos
         """
         try:
+            pagos = self.db.execute_query(
+                "SELECT payment_method AS method, amount FROM sale_payments "
+                "WHERE sale_id = ?", (sale_id,))
+            cli = self.db.execute_query(
+                "SELECT c.nombre FROM sales s JOIN clientes c "
+                "ON c.id = s.cliente_id WHERE s.id = ?", (sale_id,))
             filename = self.export_service.export_sale_ticket_to_pdf(
                 sale_id, sale_date, payment_method, sale_total,
-                sale_paid, sale_change, details
+                sale_paid, sale_change, details,
+                ticket_opciones.cargar(self.db),
+                pagos=pagos, cliente=cli[0]['nombre'] if cli else None
             )
 
             if messagebox.askyesno(
@@ -370,7 +402,7 @@ class ReportController:
         from tkinter import simpledialog
         reason = simpledialog.askstring(
             "Motivo de Anulación",
-            "Ingrese el motivo de la anulación:",
+            "Ingresá el motivo de la anulación:",
             parent=self.report_form
         )
 

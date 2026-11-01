@@ -6,6 +6,8 @@ from ttkbootstrap.constants import *
 from tkinter import messagebox
 
 from ..security import owner_lock, TAPADO
+from ..utils import parse_monto  # noqa: F401 (lo reusan otras pantallas)
+from ..utils import monto as moneda
 
 
 def _centrar(dialog) -> None:
@@ -15,15 +17,6 @@ def _centrar(dialog) -> None:
     x = (dialog.winfo_screenwidth() // 2) - (width // 2)
     y = (dialog.winfo_screenheight() // 2) - (height // 2)
     dialog.geometry(f'{width}x{height}+{x}+{y}')
-
-
-def parse_monto(texto: str):
-    """Convierte lo tipeado a número (acepta coma decimal). Devuelve None
-    si está vacío y lanza ValueError si no es un número."""
-    texto = (texto or '').strip().replace(',', '.')
-    if not texto:
-        return None
-    return float(texto)
 
 
 def show_cliente_form(parent, on_save, cliente: dict = None) -> None:
@@ -80,8 +73,8 @@ def show_cliente_form(parent, on_save, cliente: dict = None) -> None:
     # cambia el dueño (si no, cualquiera podría borrar o inventar deudas).
     saldo_ini = float(c.get('saldo_inicial') or 0.0)
     campo('saldo_inicial',
-          "Deuda anterior del cuaderno en $" if limite_editable else
-          "Deuda anterior del cuaderno (solo el dueño)",
+          "Deuda anterior (de antes de usar la app) en $" if limite_editable else
+          "Deuda anterior (solo el dueño)",
           (f"{saldo_ini:.2f}" if saldo_ini and limite_editable
            else (TAPADO if saldo_ini else '')))
     if not limite_editable:
@@ -92,7 +85,7 @@ def show_cliente_form(parent, on_save, cliente: dict = None) -> None:
     def guardar():
         nombre = entries['nombre'].get().strip()
         if not nombre:
-            messagebox.showerror("Error", "Ingrese el nombre del cliente",
+            messagebox.showerror("Error", "Ingresá el nombre del cliente",
                                  parent=dialog)
             return
         try:
@@ -103,7 +96,7 @@ def show_cliente_form(parent, on_save, cliente: dict = None) -> None:
             else:
                 limite_val = limite
         except ValueError:
-            messagebox.showerror("Error", "Ingrese un límite válido",
+            messagebox.showerror("Error", "Ingresá un límite válido",
                                  parent=dialog)
             return
         try:
@@ -114,7 +107,7 @@ def show_cliente_form(parent, on_save, cliente: dict = None) -> None:
             else:
                 saldo_val = saldo_ini
         except ValueError:
-            messagebox.showerror("Error", "Ingrese una deuda anterior válida",
+            messagebox.showerror("Error", "Ingresá una deuda anterior válida",
                                  parent=dialog)
             return
         data = {
@@ -163,7 +156,7 @@ def show_cliente_picker(parent, buscar_fn, crear_fn, monto_fiado: float):
 
     ttk.Label(main, text="📒 ¿A quién se le anota?",
               font=("Segoe UI", 20, "bold")).pack(pady=(0, 5))
-    ttk.Label(main, text=f"Monto a fiar: ${monto_fiado:.2f}",
+    ttk.Label(main, text=f"Monto a fiar: {moneda(monto_fiado)}",
               font=("Segoe UI", 16), foreground="#c0392b").pack(pady=(0, 12))
 
     search_var = ttk.StringVar()
@@ -201,7 +194,7 @@ def show_cliente_picker(parent, buscar_fn, crear_fn, monto_fiado: float):
         for cl in clientes:
             clientes_por_id[cl['id']] = cl
             tree.insert('', END, iid=str(cl['id']), values=(
-                cl['nombre'], cl['telefono'], f"${cl['saldo']:.2f}"))
+                cl['nombre'], cl['telefono'], f"{moneda(cl['saldo'])}"))
         destino = (str(seleccionar_id) if seleccionar_id
                    else (str(clientes[0]['id']) if clientes else None))
         if destino and tree.exists(destino):

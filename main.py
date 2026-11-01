@@ -14,12 +14,17 @@ from app.controllers.caja_controller import CajaController
 from app.controllers.fiados_controller import FiadosController
 from app.controllers.pedidos_controller import PedidosController
 from app.security import owner_lock
+from app import sounds
+from app.models.database import Database
 import tkinter as tk
 
 
 def main():
 
     window = MainWindow()
+    sounds.cargar_preferencia(Database())
+    sounds.instalar_en_avisos()
+    window._actualizar_boton_sonido()
 
     product_controller = ProductController(
         window.product_form, window.product_list)

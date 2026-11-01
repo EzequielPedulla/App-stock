@@ -2,6 +2,8 @@
 
 from typing import Any
 from tkinter import messagebox
+from app import sounds
+from app.utils import monto
 import datetime
 
 from ..models.database import Database
@@ -185,7 +187,7 @@ class SaleController:
             if messagebox.askyesno(
                 "Actualizar precio",
                 f"El precio de '{cart_item['name']}' se cambió a "
-                f"${new_price:.2f}.\n\n"
+                f"{monto(new_price)}.\n\n"
                 "¿Desea actualizar también el precio en el inventario "
                 "(Productos)?"
             ):
@@ -200,7 +202,7 @@ class SaleController:
         selected_items = self.sale_form.tree.selection()
         if not selected_items:
             messagebox.showwarning(
-                "Advertencia", "Por favor selecciona un producto para eliminar.")
+                "Advertencia", "Seleccioná un producto para eliminar.")
             return
 
         item = selected_items[0]
@@ -327,7 +329,7 @@ class SaleController:
         qty_str = self.sale_form.qty_entry.get().strip()
 
         if not barcode:
-            messagebox.showerror("Error", "Ingrese un código de barras válido")
+            messagebox.showerror("Error", "Ingresá un código de barras válido")
             return
 
         # Si no hay cantidad, usar 1 por defecto
@@ -339,7 +341,7 @@ class SaleController:
                 if qty <= 0:
                     raise ValueError
             except ValueError:
-                messagebox.showerror("Error", "Ingrese una cantidad válida")
+                messagebox.showerror("Error", "Ingresá una cantidad válida")
                 return
 
         # Buscar producto
@@ -369,6 +371,7 @@ class SaleController:
                 item['subtotal'] = item['qty'] * float(item['price'])
                 self._update_table()
                 self._clear_form()
+                sounds.ok()
                 return
 
         # Si no está, agregarlo
@@ -385,6 +388,7 @@ class SaleController:
         self.items.append(new_item)
         self._update_table()
         self._clear_form()
+        sounds.ok()
 
     def _update_table(self):
         """Actualiza la tabla con los items actuales."""
@@ -407,8 +411,8 @@ class SaleController:
                 item['barcode'],
                 item['name'],
                 str(qty),
-                f"${price:.2f}",
-                f"${subtotal:.2f}"
+                f"{monto(price)}",
+                f"{monto(subtotal)}"
             )
             # Insertar con tags para alternar colores
             self.sale_form.tree.insert('', 'end', iid=str(item['barcode']),
@@ -421,7 +425,8 @@ class SaleController:
 
         # Actualizar el total
         total = sum(float(item['subtotal']) for item in self.items)
-        self.sale_form.total_label.config(text=f"Total: ${total:.2f}")
+        self.sale_form.total_value = total
+        self.sale_form.total_label.config(text=f"Total: {monto(total)}")
 
         # Actualizar el contador de productos (suma de cantidades, no de
         # líneas: 2 Coca-Colas + 3 panes son "5 productos")
@@ -553,6 +558,12 @@ class SaleController:
                 else:
                     # Producto normal
                     product = self.db.get_product_by_barcode(item['barcode'])
+                    if not product:
+                        # Mejor frenar que anotar una venta sin ese producto
+                        raise ValueError(
+                            f"El producto '{item['name']}' ya no existe en "
+                            "el inventario. Sacalo de la venta y volvé a "
+                            "agregarlo.")
                     if product:
                         self.db.add_sale_detail(
                             sale_id=sale_id,
@@ -572,10 +583,11 @@ class SaleController:
             # Recién acá, con todo registrado sin errores, se confirma de una
             self.db.connection.commit()
 
+            sounds.venta()
             numero_dia = self.db.get_numero_venta_del_dia(sale_id, date[:10])
             self.sale_form.set_ultima_venta(
                 f"✓ Venta N° {numero_dia} del día registrada — "
-                f"Total ${total:.2f}")
+                f"Total {monto(total)}")
 
             # Limpiar la venta
             self.items = []

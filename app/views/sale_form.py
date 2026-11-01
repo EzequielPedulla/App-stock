@@ -3,6 +3,7 @@ from ttkbootstrap.constants import *
 import time
 import tkinter as tk
 from tkinter import messagebox
+from ..utils import monto, parse_monto, numero_monto, texto_monto
 from .cliente_dialogs import show_cliente_picker, confirmar_enter
 
 
@@ -11,6 +12,7 @@ class SaleForm(ttk.Frame):
         super().__init__(parent, padding=20)
         self._payment_dialog = None
         self.paid = 0.0
+        self.total_value = 0.0   # total de la venta en curso (número)
         self.change = 0.0
         # Cliente al que se le fió (total o parcialmente) la venta que se
         # está confirmando; lo setea el diálogo de pago.
@@ -227,7 +229,7 @@ class SaleForm(ttk.Frame):
         # Total general
         self.total_label = ttk.Label(
             total_frame,
-            text="Total: $0.00",
+            text="Total: $0",
             font=("Segoe UI", 22, "bold"),
             anchor=tk.E,
             width=15
@@ -520,13 +522,13 @@ class SaleForm(ttk.Frame):
         ).pack(pady=(0, 20))
 
         # Obtener el total actual
-        total_text = self.total_label.cget("text")
-        total = float(total_text.replace("Total: $", ""))
+        # (el número, no el texto del cartel: ese lleva formato de pesos)
+        total = float(self.total_value)
 
         # Mostrar el total
         ttk.Label(
             main_frame,
-            text=f"Total a pagar: ${total:.2f}",
+            text=f"Total a pagar: {monto(total)}",
             font=("Segoe UI", 16)
         ).pack(pady=(0, 10))
 
@@ -619,13 +621,13 @@ class SaleForm(ttk.Frame):
         def resto_a_fiado():
             """Completa Fiado con lo que falta para llegar al total."""
             try:
-                otros = sum(float(en.get() or 0) for en in (
+                otros = sum((parse_monto(en.get()) or 0.0) for en in (
                     efectivo_entry, transferencia_entry, posnet_entry))
             except ValueError:
                 return
             resto = max(total - otros, 0.0)
             fiado_entry.delete(0, 'end')
-            fiado_entry.insert(0, f"{resto:.2f}")
+            fiado_entry.insert(0, texto_monto(resto))
             calculate_mixto()
 
         ttk.Button(
@@ -637,7 +639,7 @@ class SaleForm(ttk.Frame):
         # Label para mostrar el vuelto / estado del pago (compartido)
         change_label = ttk.Label(
             main_frame,
-            text="Vuelto: $0.00",
+            text="Vuelto: $0",
             font=("Segoe UI", 18, "bold")
         )
         change_label.pack(pady=(10, 0))
@@ -647,13 +649,13 @@ class SaleForm(ttk.Frame):
             # En efectivo, dejarlo vacío equivale a pagar justo (sin
             # vuelto): no hace falta tipear el total a mano.
             if self.payment_method == 'efectivo' and not paid_str:
-                change_label.configure(text="Vuelto: $0.00 (pago exacto)")
+                change_label.configure(text="Vuelto: $0 (pago exacto)")
                 return
             try:
-                paid = float(paid_str or 0)
+                paid = (parse_monto(paid_str) or 0.0)
                 change = paid - total
                 if change >= 0:
-                    change_label.configure(text=f"Vuelto: ${change:.2f}")
+                    change_label.configure(text=f"Vuelto: {monto(change)}")
                 else:
                     change_label.configure(text="Monto insuficiente")
             except ValueError:
@@ -661,16 +663,16 @@ class SaleForm(ttk.Frame):
 
         def calculate_mixto():
             try:
-                asignado = sum(float(en.get() or 0) for en in (
+                asignado = sum((parse_monto(en.get()) or 0.0) for en in (
                     efectivo_entry, transferencia_entry, posnet_entry,
                     fiado_entry))
                 resta = total - asignado
                 if abs(resta) < 0.01:
                     change_label.configure(text="Cuadra con el total ✓")
                 elif resta > 0:
-                    change_label.configure(text=f"Falta asignar: ${resta:.2f}")
+                    change_label.configure(text=f"Falta asignar: {monto(resta)}")
                 else:
-                    change_label.configure(text=f"Sobra: ${-resta:.2f}")
+                    change_label.configure(text=f"Sobra: {monto(-resta)}")
             except ValueError:
                 change_label.configure(text="Monto inválido")
 
@@ -703,7 +705,7 @@ class SaleForm(ttk.Frame):
 
             if method == 'efectivo':
                 payment_label.configure(text="Monto pagado (vacío = pago exacto):")
-                change_label.configure(text="Vuelto: $0.00 (pago exacto)")
+                change_label.configure(text="Vuelto: $0 (pago exacto)")
             elif method == 'fiado':
                 payment_label.configure(text="Monto pagado:")
                 payment_entry.insert(0, "0.00")
@@ -711,7 +713,7 @@ class SaleForm(ttk.Frame):
                 change_label.configure(text="Fiado (sin cobrar)")
             else:
                 payment_label.configure(text="Monto pagado:")
-                payment_entry.insert(0, f"{total:.2f}")
+                payment_entry.insert(0, texto_monto(total))
                 payment_entry.configure(state='disabled')
                 change_label.configure(text="Pago exacto (sin vuelto)")
 
@@ -756,7 +758,7 @@ class SaleForm(ttk.Frame):
             api = self.clientes_api
             if api is None:
                 messagebox.showerror(
-                    "Error", "El cuaderno de fiados no está disponible")
+                    "Error", "El registro de fiados no está disponible")
                 return None
             cliente = show_cliente_picker(
                 self._payment_dialog, api.buscar_clientes,
@@ -769,10 +771,10 @@ class SaleForm(ttk.Frame):
             nuevo_saldo = cliente['saldo'] + monto_fiado
             if not confirmar_enter(
                     self._payment_dialog, "Confirmar fiado",
-                    [(f"Se anotan ${monto_fiado:.2f} a", "#2c3e50"),
+                    [(f"Se anotan {monto(monto_fiado)} a", "#2c3e50"),
                      (cliente['nombre'], "#2c3e50"),
-                     (f"Debe ${cliente['saldo']:.2f} → pasará a deber "
-                      f"${nuevo_saldo:.2f}", "#c0392b")]):
+                     (f"Debe {monto(cliente['saldo'])} → pasará a deber "
+                      f"{monto(nuevo_saldo)}", "#c0392b")]):
                 return None
             return cliente
 
@@ -790,14 +792,14 @@ class SaleForm(ttk.Frame):
             if self.payment_method == 'mixto':
                 try:
                     partes = {
-                        'efectivo': float(efectivo_entry.get() or 0),
-                        'transferencia': float(
-                            transferencia_entry.get() or 0),
-                        'posnet': float(posnet_entry.get() or 0),
-                        'fiado': float(fiado_entry.get() or 0),
+                        'efectivo': (parse_monto(efectivo_entry.get()) or 0.0),
+                        'transferencia': (parse_monto(
+                            transferencia_entry.get()) or 0.0),
+                        'posnet': (parse_monto(posnet_entry.get()) or 0.0),
+                        'fiado': (parse_monto(fiado_entry.get()) or 0.0),
                     }
                 except ValueError:
-                    messagebox.showerror("Error", "Ingrese montos válidos")
+                    messagebox.showerror("Error", "Ingresá montos válidos")
                     return
 
                 if any(v < 0 for v in partes.values()):
@@ -807,15 +809,15 @@ class SaleForm(ttk.Frame):
 
                 if sum(partes.values()) <= 0:
                     messagebox.showerror(
-                        "Error", "Ingrese al menos un monto")
+                        "Error", "Ingresá al menos un monto")
                     return
 
                 if abs(sum(partes.values()) - total) >= 0.01:
                     messagebox.showerror(
                         "Error",
                         f"La suma de lo asignado "
-                        f"(${sum(partes.values()):.2f}) debe ser igual al "
-                        f"total (${total:.2f})"
+                        f"({monto(sum(partes.values()))}) debe ser igual al "
+                        f"total ({monto(total)})"
                     )
                     return
 
@@ -846,7 +848,7 @@ class SaleForm(ttk.Frame):
                 if self.payment_method == 'efectivo' and not paid_str:
                     paid = total
                 else:
-                    paid = float(paid_str or 0)
+                    paid = (parse_monto(paid_str) or 0.0)
                 # El fiado se paga $0 a propósito: no aplica el chequeo de
                 # monto insuficiente.
                 if self.payment_method != 'fiado' and paid < total:
@@ -863,7 +865,7 @@ class SaleForm(ttk.Frame):
                     paid - total if self.payment_method == 'efectivo'
                     else 0.0, cliente)
             except ValueError:
-                messagebox.showerror("Error", "Ingrese un monto válido")
+                messagebox.showerror("Error", "Ingresá un monto válido")
 
         def on_closing():
             self._payment_dialog.destroy()
@@ -1055,11 +1057,11 @@ class SaleForm(ttk.Frame):
             qty_str = qty_entry.get().strip()
 
             try:
-                price = float(price_str)
+                price = numero_monto(price_str)
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingrese un precio válido")
+                messagebox.showerror("Error", "Ingresá un precio válido")
                 price_entry.focus()
                 return
 
@@ -1068,7 +1070,7 @@ class SaleForm(ttk.Frame):
                 if qty <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingrese una cantidad válida")
+                messagebox.showerror("Error", "Ingresá una cantidad válida")
                 qty_entry.focus()
                 return
 
@@ -1158,7 +1160,7 @@ class SaleForm(ttk.Frame):
         ).grid(row=0, column=1, sticky=W, pady=(0, 5))
 
         price_entry = ttk.Entry(grid_frame, font=("Segoe UI", 16))
-        price_entry.insert(0, f"{price:.2f}")
+        price_entry.insert(0, texto_monto(price))
         price_entry.grid(row=1, column=1, sticky=EW)
         grid_frame.columnconfigure(1, weight=1)
         qty_entry.focus()
@@ -1175,16 +1177,16 @@ class SaleForm(ttk.Frame):
                 if new_qty <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingrese una cantidad válida")
+                messagebox.showerror("Error", "Ingresá una cantidad válida")
                 qty_entry.focus()
                 return
 
             try:
-                new_price = float(price_str)
+                new_price = numero_monto(price_str)
                 if new_price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingrese un precio válido")
+                messagebox.showerror("Error", "Ingresá un precio válido")
                 price_entry.focus()
                 return
 
@@ -1275,7 +1277,7 @@ class SaleForm(ttk.Frame):
                 tree.delete(i)
             for p in items:
                 tree.insert('', END, iid=p.barcode, values=(
-                    p.barcode, p.name, f"${p.price:.2f}", int(p.stock)))
+                    p.barcode, p.name, f"{monto(p.price)}", int(p.stock)))
             if items:
                 tree.selection_set(items[0].barcode)
                 tree.focus(items[0].barcode)
@@ -1318,7 +1320,7 @@ class SaleForm(ttk.Frame):
             selected = tree.selection()
             if not selected:
                 messagebox.showerror(
-                    "Error", "Seleccione un producto de la lista")
+                    "Error", "Seleccioná un producto de la lista")
                 return "break"
 
             qty_str = qty_entry.get().strip()
@@ -1327,7 +1329,7 @@ class SaleForm(ttk.Frame):
                 if qty <= 0:
                     raise ValueError
             except ValueError:
-                messagebox.showerror("Error", "Ingrese una cantidad válida")
+                messagebox.showerror("Error", "Ingresá una cantidad válida")
                 return "break"
 
             barcode = selected[0]
@@ -1438,16 +1440,16 @@ class SaleForm(ttk.Frame):
             price_str = price_entry.get().strip()
 
             if not name:
-                messagebox.showerror("Error", "Ingrese el nombre del producto")
+                messagebox.showerror("Error", "Ingresá el nombre del producto")
                 name_entry.focus()
                 return
 
             try:
-                price = float(price_str)
+                price = numero_monto(price_str)
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingrese un precio válido")
+                messagebox.showerror("Error", "Ingresá un precio válido")
                 price_entry.focus()
                 return
 

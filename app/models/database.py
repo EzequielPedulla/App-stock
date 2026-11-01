@@ -138,6 +138,21 @@ class Database:
             )
         ''')
 
+        # Ajustes de saldo: monto con signo (+ suma a la deuda, - la baja)
+        # y el motivo. No se borran: se anulan, así queda el registro.
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS ajustes_cliente (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cliente_id INTEGER NOT NULL,
+                monto REAL NOT NULL,
+                motivo VARCHAR(200) NOT NULL,
+                fecha DATETIME NOT NULL,
+                anulado INTEGER NOT NULL DEFAULT 0,
+                anulado_fecha DATETIME NULL,
+                FOREIGN KEY (cliente_id) REFERENCES clientes(id)
+            )
+        ''')
+
         self.cursor.execute('''
             CREATE TABLE IF NOT EXISTS pedidos_pagos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -723,9 +738,10 @@ class Database:
         usado = self.execute_query(
             """SELECT (SELECT COUNT(*) FROM sales WHERE cliente_id = ?) +
                       (SELECT COUNT(*) FROM pagos_cliente WHERE cliente_id = ?) +
+                      (SELECT COUNT(*) FROM ajustes_cliente WHERE cliente_id = ?) +
                       (SELECT COUNT(*) FROM clientes
                        WHERE id = ? AND saldo_inicial > 0)
-               AS n""", (cliente_id, cliente_id, cliente_id))
+               AS n""", (cliente_id, cliente_id, cliente_id, cliente_id))
         if usado and int(usado[0]['n']) > 0:
             return False
         self.cursor.execute("DELETE FROM clientes WHERE id = ?", (cliente_id,))
@@ -757,16 +773,138 @@ class Database:
                             WHERE s.cliente_id = c.id AND s.status = 'active'),
                            0) AS total_fiado,
                   COALESCE((SELECT SUM(p.monto) FROM pagos_cliente p
-                            WHERE p.cliente_id = c.id), 0) AS total_pagado
+                            WHERE p.cliente_id = c.id), 0) AS total_pagado,
+                  COALESCE((SELECT SUM(a.monto) FROM ajustes_cliente a
+                            WHERE a.cliente_id = c.id AND a.anulado = 0),
+                           0) AS total_ajustes,
+                  (SELECT MAX(p.fecha) FROM pagos_cliente p
+                   WHERE p.cliente_id = c.id) AS ultimo_pago,
+                  (SELECT MIN(s.date) FROM sales s
+                   WHERE s.cliente_id = c.id AND s.status = 'active'
+                     AND {self._FIADO_DE_VENTA} > 0) AS primera_deuda
                 FROM clientes c {where}""", tuple(params))
+        hoy = datetime.now().date()
+        ciclos = self._ciclos_actuales()
         for r in rows:
+            r.update(ciclos.get(r['id']) or {
+                'ciclo_fiado': 0.0, 'ciclo_pagado': 0.0,
+                'ciclo_ajustes': 0.0, 'saldada_desde': None})
             r['total_fiado'] = round(float(r['total_fiado']), 2)
             r['total_pagado'] = round(float(r['total_pagado']), 2)
-            r['saldo'] = round(r['total_fiado'] - r['total_pagado'], 2)
+            r['total_ajustes'] = round(float(r['total_ajustes']), 2)
+            r['saldo'] = round(r['total_fiado'] + r['total_ajustes']
+                               - r['total_pagado'], 2)
+            r['dias_sin_pagar'] = self._dias_sin_pagar(r, hoy)
         if solo_con_deuda:
             rows = [r for r in rows if r['saldo'] > 0.005]
         rows.sort(key=lambda r: (-r['saldo'], r['nombre'].lower()))
         return rows
+
+    def _ciclos_actuales(self) -> dict:
+        """Por cada cliente, lo fiado, pagado y ajustado DESDE la última
+        vez que su cuenta quedó saldada (en 0 o a favor): así el "total
+        fiado" que se ve arranca de cero cuando termina de pagar todo, y el
+        histórico completo sigue en total_fiado / total_pagado. Devuelve
+        {cliente_id: {ciclo_fiado, ciclo_pagado, ciclo_ajustes,
+        saldada_desde}}; `saldada_desde` es la fecha en que se saldó (None
+        si nunca estuvo saldada)."""
+        eventos = {}
+
+        def agregar(cid, fecha, tipo, monto):
+            eventos.setdefault(cid, []).append((str(fecha), tipo, monto))
+
+        for c in self.execute_query(
+                "SELECT id, saldo_inicial FROM clientes "
+                "WHERE saldo_inicial <> 0"):
+            agregar(c['id'], '0000-00-00 00:00:00', 'fiado',
+                    float(c['saldo_inicial']))
+        for v in self.execute_query(
+                f"""SELECT s.cliente_id AS cid, s.date AS fecha,
+                          {self._FIADO_DE_VENTA} AS monto
+                   FROM sales s
+                   WHERE s.cliente_id IS NOT NULL AND s.status = 'active'
+                     AND {self._FIADO_DE_VENTA} > 0"""):
+            agregar(v['cid'], v['fecha'], 'fiado', float(v['monto']))
+        for p in self.execute_query(
+                "SELECT cliente_id AS cid, fecha, monto FROM pagos_cliente"):
+            agregar(p['cid'], p['fecha'], 'pago', float(p['monto']))
+        for a in self.execute_query(
+                "SELECT cliente_id AS cid, fecha, monto FROM ajustes_cliente "
+                "WHERE anulado = 0"):
+            agregar(a['cid'], a['fecha'], 'ajuste', float(a['monto']))
+
+        resultado = {}
+        for cid, lista in eventos.items():
+            lista.sort(key=lambda e: e[0])
+            corrido = 0.0
+            corte = 0
+            saldada = None
+            base = 0.0
+            for i, (fecha, tipo, monto) in enumerate(lista):
+                corrido += -monto if tipo == 'pago' else monto
+                if corrido <= 0.005:
+                    corte, saldada, base = i + 1, fecha, corrido
+            fiado = pagado = ajustes = 0.0
+            for fecha, tipo, monto in lista[corte:]:
+                if tipo == 'fiado':
+                    fiado += monto
+                elif tipo == 'pago':
+                    pagado += monto
+                else:
+                    ajustes += monto
+            if corte and base < -0.005:        # había quedado saldo a favor
+                pagado += -base
+            resultado[cid] = {
+                'ciclo_fiado': round(fiado, 2),
+                'ciclo_pagado': round(pagado, 2),
+                'ciclo_ajustes': round(ajustes, 2),
+                'saldada_desde': (None if saldada is None or
+                                  saldada.startswith('0000') else saldada)}
+        return resultado
+
+    @staticmethod
+    def _dias_sin_pagar(cliente: dict, hoy) -> 'int | None':
+        """Días desde el último pago del cliente (o, si nunca pagó, desde
+        su primera compra fiada o desde que se lo cargó en la app). None si
+        no debe nada."""
+        if cliente['saldo'] <= 0.005:
+            return None
+        desde = (cliente.get('ultimo_pago') or cliente.get('primera_deuda')
+                 or cliente.get('created_at'))
+        if not desde:
+            return None
+        try:
+            fecha = datetime.strptime(str(desde)[:10], '%Y-%m-%d').date()
+        except ValueError:
+            return None
+        return max((hoy - fecha).days, 0)
+
+    def add_ajuste_cliente(self, cliente_id: int, monto: float,
+                           motivo: str) -> int:
+        """Ajusta la deuda de un cliente sin inventar una venta ni un
+        pago: `monto` positivo la sube, negativo la baja. Queda registrado
+        con su motivo y no toca la Caja."""
+        self.cursor.execute(
+            """INSERT INTO ajustes_cliente (cliente_id, monto, motivo, fecha)
+               VALUES (?, ?, ?, ?)""",
+            (cliente_id, monto, motivo.strip(),
+             datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        self.connection.commit()
+        return self.cursor.lastrowid
+
+    def anular_ajuste_cliente(self, ajuste_id: int) -> bool:
+        """Deja sin efecto un ajuste (queda en el historial como anulado)."""
+        self.cursor.execute(
+            """UPDATE ajustes_cliente SET anulado = 1, anulado_fecha = ?
+               WHERE id = ? AND anulado = 0""",
+            (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), ajuste_id))
+        self.connection.commit()
+        return self.cursor.rowcount > 0
+
+    def get_ajustes_cliente(self, cliente_id: int) -> list:
+        return self.execute_query(
+            "SELECT * FROM ajustes_cliente WHERE cliente_id = ? "
+            "ORDER BY fecha DESC, id DESC", (cliente_id,))
 
     def get_cliente(self, cliente_id: int):
         """Un cliente (dict, con su saldo) o None."""

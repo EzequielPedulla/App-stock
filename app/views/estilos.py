@@ -173,3 +173,69 @@ def reducir_fuentes_grandes(root, factor: float = 0.82, desde: int = 24) -> None
                 w._fuente_reducida = nueva      # evita que se libere
         except Exception:
             continue
+
+
+# ----- Hover y selección: que se note dónde está el mouse y qué se eligió ---
+
+_COLOR_HOVER = '#e8f1fb'          # fila bajo el mouse
+_COLOR_SELECCION = '#bcd9f5'      # fila elegida (clara, con letra oscura)
+_COLOR_TEXTO_SELECCION = '#10243a'
+
+
+def instalar_interaccion(root) -> None:
+    """Mejora cómo responde la app al mouse:
+
+    - Las filas de toda tabla se iluminan al pasar el mouse y la fila elegida
+      queda en azul claro con letra oscura (antes un azul oscuro que tapaba
+      los colores de la fila).
+    - Los botones y las pestañas muestran la manita al pasar por encima.
+    Se aplica a todo lo que se cree después, también diálogos."""
+    style = ttk.Style()
+    estilos_listos = set()
+
+    def aplicar_colores(tree):
+        """ttkbootstrap arma el estilo de cada tabla al crearla y pisa lo
+        configurado antes: por eso se aplica cuando la tabla aparece."""
+        nombre = str(tree.cget('style') or 'Treeview')
+        if nombre in estilos_listos:
+            return
+        estilos_listos.add(nombre)
+        style.map(nombre,
+                  background=[('selected', _COLOR_SELECCION)],
+                  foreground=[('selected', _COLOR_TEXTO_SELECCION)])
+
+    ultimo = {}                       # árbol -> fila con el hover puesto
+
+    def quitar_hover(tree):
+        anterior = ultimo.pop(tree, None)
+        if anterior and tree.exists(anterior):
+            tags = tuple(t for t in tree.item(anterior, 'tags')
+                         if t != 'hover')
+            tree.item(anterior, tags=tags)
+
+    def al_mover(event):
+        tree = event.widget
+        aplicar_colores(tree)
+        try:
+            fila = tree.identify_row(event.y)
+        except Exception:
+            return
+        if fila == ultimo.get(tree):
+            return
+        quitar_hover(tree)
+        if fila:
+            tree.tag_configure('hover', background=_COLOR_HOVER)
+            tree.item(fila, tags=tuple(tree.item(fila, 'tags')) + ('hover',))
+            ultimo[tree] = fila
+
+    root.bind_class('Treeview', '<Map>',
+                    lambda e: aplicar_colores(e.widget), add='+')
+    root.bind_class('Treeview', '<Motion>', al_mover, add='+')
+    root.bind_class('Treeview', '<Leave>',
+                    lambda e: quitar_hover(e.widget), add='+')
+    for clase in ('TButton', 'Toolbutton', 'TCheckbutton', 'TRadiobutton',
+                  'TCombobox'):
+        root.bind_class(clase, '<Enter>',
+                        lambda e: e.widget.configure(cursor='hand2'), add='+')
+        root.bind_class(clase, '<Leave>',
+                        lambda e: e.widget.configure(cursor=''), add='+')

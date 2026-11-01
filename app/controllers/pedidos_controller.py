@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 from typing import Any
 from tkinter import messagebox
+from ..utils import monto as _monto
 
 from ..models.database import Database
 from ..utils import texto_dia
@@ -257,7 +258,7 @@ class PedidosController:
             nombres = ", ".join(
                 ("🧾 " if p['tipo'] == 'servicio' else "📦 ") + p['proveedor']
                 for p in lista)
-            monto = (f"aprox. ${total:.2f}" if total > 0
+            monto = (f"aprox. {_monto(total)}" if total > 0
                      else "monto sin definir")
             tipos = {p['tipo'] for p in lista}
             if tipos == {'servicio'}:

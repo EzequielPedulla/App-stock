@@ -23,6 +23,8 @@ ROJO = '#c0392b'
 AMARILLO = '#ffd60a'
 
 
+from ..utils import numero_monto
+
 def show_carteles_dialog(parent) -> None:
     db = Database()
     nombres_guardados = db.get_nombres_cartel()
@@ -428,7 +430,7 @@ def show_carteles_dialog(parent) -> None:
         ley_e = ttk.Entry(f, font=("Segoe UI", 16))
         ley_e.insert(0, it.get('leyenda', ''))
         ley_e.pack(fill=X)
-        ttk.Label(f, text="Ej.: Válido hasta el domingo · Hasta agotar stock",
+        ttk.Label(f, text="Ej.: Válido hasta el 31/12 · Hasta agotar stock",
                   font=("Segoe UI", 13), foreground="#566573").pack(anchor=W)
 
         def guardar(ev=None):
@@ -441,7 +443,7 @@ def show_carteles_dialog(parent) -> None:
                     nueva = {'tipo': t, 'porcentaje': pct}
                 elif t == 'Pack':
                     cant = int(cant_e.get())
-                    total = float(total_e.get().replace(',', '.'))
+                    total = numero_monto(total_e.get())
                     if cant < 2 or total <= 0:
                         raise ValueError
                     nueva = {'tipo': t, 'cantidad': cant, 'total': total}
