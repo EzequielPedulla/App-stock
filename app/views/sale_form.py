@@ -3,7 +3,8 @@ from ttkbootstrap.constants import *
 import time
 import tkinter as tk
 from tkinter import messagebox
-from ..utils import monto, parse_monto, numero_monto, texto_monto
+from ..utils import (monto, parse_monto, numero_monto, texto_monto,
+                     parse_cantidad, texto_cantidad)
 from .cliente_dialogs import show_cliente_picker, confirmar_enter
 
 
@@ -1105,7 +1106,136 @@ class SaleForm(ttk.Frame):
         # ventana principal) apenas se cierra este diálogo.
         dialog.bind('<Return>', lambda e: confirm_varios() or "break")
 
-    def show_edit_item_dialog(self, barcode: str, name: str, qty: int, price: float) -> None:
+    def pedir_peso(self, nombre: str, precio_kg: float):
+        """Diálogo para un producto que se vende por kilo: se puede decir
+        el peso (0,5 · 350g · 1/2) o cuántos pesos quiere el cliente
+        ($1000 de pan) y se calcula lo otro al instante. Devuelve los
+        kilos (float) o None si se cancela."""
+        resultado = {'qty': None}
+        dialog = ttk.Toplevel(self)
+        dialog.title("Peso")
+        dialog.geometry("600x560")
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.update_idletasks()
+        x = (dialog.winfo_screenwidth() // 2) - (dialog.winfo_width() // 2)
+        y = (dialog.winfo_screenheight() // 2) - (dialog.winfo_height() // 2)
+        dialog.geometry(f'+{x}+{y}')
+
+        main = ttk.Frame(dialog, padding=22)
+        main.pack(fill=BOTH, expand=True)
+        ttk.Label(main, text=f"⚖ {nombre}",
+                  font=("Segoe UI", 20, "bold"), wraplength=540
+                  ).pack(anchor=W)
+        ttk.Label(main, text=f"{monto(precio_kg)} por kilo",
+                  font=("Segoe UI", 16), foreground="#566573"
+                  ).pack(anchor=W, pady=(2, 14))
+
+        ttk.Label(main, text="¿Cuántos pesos quiere?",
+                  font=("Segoe UI", 15, "bold")).pack(anchor=W)
+        monto_entry = ttk.Entry(main, font=("Segoe UI", 20))
+        monto_entry.pack(fill=X, ipady=3)
+        ttk.Label(main, text="Ej: 1000  →  la app calcula el peso sola",
+                  font=("Segoe UI", 12), foreground="#7b8794").pack(anchor=W)
+
+        ttk.Label(main, text="o ¿cuánto pesa? (peso)",
+                  font=("Segoe UI", 15, "bold")).pack(anchor=W, pady=(14, 0))
+        peso_entry = ttk.Entry(main, font=("Segoe UI", 20))
+        peso_entry.pack(fill=X, ipady=3)
+        ttk.Label(main, text="Ej: 0,5 · 350g · 1,25kg · 1/2",
+                  font=("Segoe UI", 12), foreground="#7b8794").pack(anchor=W)
+
+        atajos = ttk.Frame(main)
+        atajos.pack(fill=X, pady=(8, 0))
+        for texto, valor in (("¼ kg", "250g"), ("½ kg", "500g"),
+                             ("¾ kg", "750g"), ("1 kg", "1kg")):
+            ttk.Button(
+                atajos, text=texto, bootstyle="info-outline", width=8,
+                command=lambda v=valor: (
+                    peso_entry.delete(0, 'end'), peso_entry.insert(0, v),
+                    desde_peso())).pack(side=LEFT, padx=(0, 8))
+
+        resumen = ttk.Label(main, text="", font=("Segoe UI", 18, "bold"),
+                            foreground="#1e8449")
+        resumen.pack(anchor=W, pady=(16, 0))
+        error = ttk.Label(main, text="", font=("Segoe UI", 13, "bold"),
+                          foreground="#c0392b")
+        error.pack(anchor=W)
+
+        ultimo = {'campo': 'monto'}
+
+        def calcular():
+            """Devuelve (kilos, pesos) según el último campo tocado, o
+            None si todavía no hay un dato válido."""
+            error.configure(text="")
+            try:
+                if ultimo['campo'] == 'peso':
+                    kg = parse_cantidad(peso_entry.get(), True)
+                    if kg is None:
+                        return None
+                    return kg, round(kg * precio_kg, 2)
+                pesos = parse_monto(monto_entry.get())
+                if not pesos or pesos <= 0:
+                    return None
+                kg = round(pesos / precio_kg, 6)
+                return kg, round(pesos, 2)
+            except ValueError:
+                error.configure(
+                    text="⚠ No entiendo ese dato (si son gramos, escribí 350g)")
+                return None
+
+        def mostrar(datos):
+            if datos is None:
+                resumen.configure(text="")
+                return
+            kg, pesos = datos
+            resumen.configure(
+                text=f"{texto_cantidad(kg, 'kg')}  =  {monto(pesos)}")
+
+        def desde_peso(event=None):
+            ultimo['campo'] = 'peso'
+            datos = calcular()
+            monto_entry.delete(0, 'end')
+            if datos:
+                monto_entry.insert(0, texto_monto(datos[1]))
+            mostrar(datos)
+
+        def desde_monto(event=None):
+            ultimo['campo'] = 'monto'
+            datos = calcular()
+            peso_entry.delete(0, 'end')
+            if datos:
+                peso_entry.insert(0, texto_cantidad(datos[0], 'kg')
+                                  .replace(' kg', 'kg').replace(' g', 'g'))
+            mostrar(datos)
+
+        peso_entry.bind('<KeyRelease>', desde_peso)
+        monto_entry.bind('<KeyRelease>', desde_monto)
+
+        def aceptar(event=None):
+            datos = calcular()
+            if datos is None:
+                error.configure(text="⚠ Poné el peso o los pesos")
+                return "break"
+            resultado['qty'] = datos[0]
+            dialog.destroy()
+            return "break"
+
+        botones = ttk.Frame(main)
+        botones.pack(side=BOTTOM, fill=X)
+        ttk.Button(botones, text="Agregar (Enter)", bootstyle="success",
+                   command=aceptar).pack(side=RIGHT, padx=(8, 0))
+        ttk.Button(botones, text="Cancelar (Esc)", bootstyle="secondary",
+                   command=dialog.destroy).pack(side=RIGHT)
+        dialog.bind('<Return>', aceptar)
+        dialog.bind('<Escape>', lambda e: dialog.destroy())
+        monto_entry.focus()
+        self.wait_window(dialog)
+        return resultado['qty']
+
+    def show_edit_item_dialog(self, barcode: str, name: str, qty: float,
+                              price: float, unidad: str = 'u') -> None:
         """Muestra un diálogo para editar la cantidad y el precio de un
         producto ya cargado en el carrito."""
         dialog = ttk.Toplevel(self)
@@ -1144,18 +1274,19 @@ class SaleForm(ttk.Frame):
 
         ttk.Label(
             grid_frame,
-            text="Cantidad:",
+            text="Peso (kg o g):" if unidad == 'kg' else "Cantidad:",
             font=("Segoe UI", 15)
         ).grid(row=0, column=0, sticky=W, pady=(0, 5))
 
         qty_entry = ttk.Entry(grid_frame, font=("Segoe UI", 16))
-        qty_entry.insert(0, str(qty))
+        qty_entry.insert(0, texto_cantidad(qty, unidad) if unidad == 'kg'
+                         else str(qty))
         qty_entry.grid(row=1, column=0, sticky=EW, padx=(0, 10))
         grid_frame.columnconfigure(0, weight=1)
 
         ttk.Label(
             grid_frame,
-            text="Precio unitario:",
+            text="Precio por kg:" if unidad == 'kg' else "Precio unitario:",
             font=("Segoe UI", 15)
         ).grid(row=0, column=1, sticky=W, pady=(0, 5))
 
@@ -1173,11 +1304,13 @@ class SaleForm(ttk.Frame):
             price_str = price_entry.get().strip()
 
             try:
-                new_qty = int(qty_str)
-                if new_qty <= 0:
+                new_qty = parse_cantidad(qty_str, unidad == 'kg')
+                if not new_qty or new_qty <= 0:
                     raise ValueError
             except (ValueError, TypeError):
-                messagebox.showerror("Error", "Ingresá una cantidad válida")
+                messagebox.showerror(
+                    "Error", "Ingresá un peso válido: 0,5 · 350g · 1/2"
+                    if unidad == 'kg' else "Ingresá una cantidad válida")
                 qty_entry.focus()
                 return
 
@@ -1277,7 +1410,9 @@ class SaleForm(ttk.Frame):
                 tree.delete(i)
             for p in items:
                 tree.insert('', END, iid=p.barcode, values=(
-                    p.barcode, p.name, f"{monto(p.price)}", int(p.stock)))
+                    p.barcode, p.name,
+                    monto(p.price) + ('/kg' if p.unidad == 'kg' else ''),
+                    texto_cantidad(p.stock, p.unidad)))
             if items:
                 tree.selection_set(items[0].barcode)
                 tree.focus(items[0].barcode)

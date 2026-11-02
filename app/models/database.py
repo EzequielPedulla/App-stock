@@ -4,6 +4,7 @@ import unicodedata
 from datetime import datetime
 from .product import Product
 from config import DB_PATH
+from app.utils import texto_cantidad
 
 
 def _normalizar(texto) -> str:
@@ -138,6 +139,23 @@ class Database:
             )
         ''')
 
+        # Grupos de productos para seguir su venta (ej. "Pan")
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS grupos_producto (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre VARCHAR(60) NOT NULL UNIQUE
+            )
+        ''')
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS grupo_producto_items (
+                grupo_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                PRIMARY KEY (grupo_id, product_id),
+                FOREIGN KEY (grupo_id) REFERENCES grupos_producto(id),
+                FOREIGN KEY (product_id) REFERENCES products(id)
+            )
+        ''')
+
         # Ajustes de saldo: monto con signo (+ suma a la deuda, - la baja)
         # y el motivo. No se borran: se anulan, así queda el registro.
         self.cursor.execute('''
@@ -213,6 +231,7 @@ class Database:
         self._migrate_add_saldo_inicial_column()
         self._migrate_add_pedidos_servicio_columns()
         self._migrate_add_producto_archivado()
+        self._migrate_add_producto_unidad()
         self.connection.commit()
 
     def _migrate_add_payment_method_column(self):
@@ -257,6 +276,16 @@ class Database:
             self.cursor.execute(
                 "ALTER TABLE pedidos ADD COLUMN siguiente_id INTEGER NULL")
 
+    def _migrate_add_producto_unidad(self):
+        """Agrega products.unidad: 'u' (por unidad) o 'kg' (se vende por
+        peso: el precio es por kilo y la cantidad puede ser decimal)."""
+        self.cursor.execute("PRAGMA table_info(products)")
+        columns = [row[1] for row in self.cursor.fetchall()]
+        if 'unidad' not in columns:
+            self.cursor.execute(
+                "ALTER TABLE products ADD COLUMN unidad VARCHAR(5) "
+                "NOT NULL DEFAULT 'u'")
+
     def _migrate_add_producto_archivado(self):
         """Agrega products.archivado: un producto con ventas no se puede
         borrar de verdad (rompería el historial), se archiva."""
@@ -289,9 +318,10 @@ class Database:
 
     def add_product(self, product, commit=True):
         self.cursor.execute('''
-            INSERT INTO products (barcode, name, price, stock)
-            VALUES (?, ?, ?, ?)
-        ''', (product.barcode, product.name, product.price, product.stock))
+            INSERT INTO products (barcode, name, price, stock, unidad)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (product.barcode, product.name, product.price, product.stock,
+              getattr(product, 'unidad', 'u')))
         if commit:
             self.connection.commit()
 
@@ -303,9 +333,10 @@ class Database:
     def update_product(self, product, commit=True):
         self.cursor.execute('''
             UPDATE products
-            SET barcode=?, name=?, price=?, stock=?
+            SET barcode=?, name=?, price=?, stock=?, unidad=?
             WHERE id=?
-        ''', (product.barcode, product.name, product.price, product.stock, product.id))
+        ''', (product.barcode, product.name, product.price, product.stock,
+              getattr(product, 'unidad', 'u'), product.id))
         if commit:
             self.connection.commit()
 
@@ -926,11 +957,12 @@ class Database:
                 ORDER BY s.date DESC, s.id DESC""", (cliente_id,))
         for v in ventas:
             detalle = self.execute_query(
-                """SELECT p.name, sd.quantity
+                """SELECT p.name, sd.quantity, p.unidad
                    FROM sale_details sd JOIN products p ON p.id = sd.product_id
                    WHERE sd.sale_id = ?""", (v['id'],))
             v['productos'] = ", ".join(
-                f"{d['quantity']} x {d['name']}" for d in detalle)
+                f"{texto_cantidad(d['quantity'], d['unidad'])} x {d['name']}"
+                for d in detalle)
         return ventas
 
     def get_pagos_cliente(self, cliente_id: int) -> list:
@@ -1249,17 +1281,139 @@ class Database:
                 (product_id, nombre))
         self.connection.commit()
 
+    # ===== Grupos de productos y su estadística =====
+
+    def get_grupos(self) -> list:
+        return self.execute_query(
+            """SELECT g.id, g.nombre,
+                      (SELECT COUNT(*) FROM grupo_producto_items i
+                       WHERE i.grupo_id = g.id) AS productos
+               FROM grupos_producto g ORDER BY g.nombre COLLATE NOCASE""")
+
+    def add_grupo(self, nombre: str) -> int:
+        """Crea un grupo (el nombre no se puede repetir)."""
+        nombre = " ".join((nombre or '').split())
+        if not nombre:
+            raise ValueError("El grupo necesita un nombre")
+        self.cursor.execute(
+            "INSERT INTO grupos_producto (nombre) VALUES (?)", (nombre,))
+        self.connection.commit()
+        return self.cursor.lastrowid
+
+    def delete_grupo(self, grupo_id: int) -> None:
+        self.cursor.execute(
+            "DELETE FROM grupo_producto_items WHERE grupo_id = ?", (grupo_id,))
+        self.cursor.execute(
+            "DELETE FROM grupos_producto WHERE id = ?", (grupo_id,))
+        self.connection.commit()
+
+    def get_productos_grupo(self, grupo_id: int) -> list:
+        return self.execute_query(
+            """SELECT p.id, p.barcode, p.name, p.price, p.unidad
+               FROM grupo_producto_items i JOIN products p ON p.id = i.product_id
+               WHERE i.grupo_id = ? ORDER BY p.name""", (grupo_id,))
+
+    def set_productos_grupo(self, grupo_id: int, product_ids: list) -> None:
+        """Deja el grupo con exactamente esos productos."""
+        self.cursor.execute(
+            "DELETE FROM grupo_producto_items WHERE grupo_id = ?", (grupo_id,))
+        for pid in dict.fromkeys(product_ids):
+            self.cursor.execute(
+                "INSERT INTO grupo_producto_items (grupo_id, product_id) "
+                "VALUES (?, ?)", (grupo_id, pid))
+        self.connection.commit()
+
+    def get_ventas_productos(self, product_ids: list, desde: str, hasta: str):
+        """Igual que get_ventas_grupo pero para una lista de productos
+        (un producto suelto o los de un grupo). Devuelve
+        (filas, dias_abiertos, unidad, desglose): `desglose` es lo vendido
+        de cada producto en el período, el que más vendió primero."""
+        ids = list(dict.fromkeys(int(i) for i in product_ids))
+        if not ids:
+            return [], [], 'u', []
+        marcas = ",".join("?" for _ in ids)
+        filas = self.execute_query(
+            f"""SELECT substr(s.date, 1, 10) AS dia,
+                       SUM(sd.quantity) AS cantidad,
+                       SUM(sd.quantity * sd.unit_price) AS monto
+                FROM sale_details sd JOIN sales s ON s.id = sd.sale_id
+                WHERE sd.product_id IN ({marcas}) AND s.status = 'active'
+                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
+                GROUP BY dia ORDER BY dia""", (*ids, desde, hasta))
+        abiertos = [r['dia'] for r in self.execute_query(
+            """SELECT DISTINCT substr(date, 1, 10) AS dia FROM sales
+               WHERE status = 'active' AND substr(date, 1, 10) BETWEEN ? AND ?""",
+            (desde, hasta))]
+        productos = self.execute_query(
+            f"SELECT id, name, unidad FROM products WHERE id IN ({marcas})",
+            tuple(ids))
+        unidades = {p['unidad'] for p in productos}
+        unidad = ('kg' if unidades == {'kg'} else
+                  'u' if unidades <= {'u'} else 'mixto')
+        desglose = self.execute_query(
+            f"""SELECT p.id, p.name AS nombre, p.unidad,
+                       SUM(sd.quantity) AS cantidad,
+                       SUM(sd.quantity * sd.unit_price) AS monto
+                FROM sale_details sd
+                JOIN sales s ON s.id = sd.sale_id
+                JOIN products p ON p.id = sd.product_id
+                WHERE sd.product_id IN ({marcas}) AND s.status = 'active'
+                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
+                GROUP BY p.id ORDER BY cantidad DESC""", (*ids, desde, hasta))
+        return filas, abiertos, unidad, desglose
+
+    def get_ventas_grupo(self, grupo_id: int, desde: str, hasta: str):
+        """Lo vendido de un grupo por día (ventas activas, `desde` y
+        `hasta` en YYYY-MM-DD, ambos incluidos) y los días con alguna venta
+        de cualquier producto (días en que el local estuvo abierto).
+        Devuelve (filas, dias_abiertos, unidad): unidad es 'kg' si todo el
+        grupo se vende por kilo, 'u' si es todo por unidad y 'mixto' si hay
+        de los dos."""
+        filas = self.execute_query(
+            """SELECT substr(s.date, 1, 10) AS dia,
+                      SUM(sd.quantity) AS cantidad,
+                      SUM(sd.quantity * sd.unit_price) AS monto
+               FROM sale_details sd
+               JOIN sales s ON s.id = sd.sale_id
+               JOIN grupo_producto_items g ON g.product_id = sd.product_id
+               WHERE g.grupo_id = ? AND s.status = 'active'
+                 AND substr(s.date, 1, 10) BETWEEN ? AND ?
+               GROUP BY dia ORDER BY dia""", (grupo_id, desde, hasta))
+        abiertos = [r['dia'] for r in self.execute_query(
+            """SELECT DISTINCT substr(date, 1, 10) AS dia FROM sales
+               WHERE status = 'active' AND substr(date, 1, 10) BETWEEN ? AND ?""",
+            (desde, hasta))]
+        unidades = {r['unidad'] for r in self.execute_query(
+            """SELECT DISTINCT p.unidad FROM grupo_producto_items i
+               JOIN products p ON p.id = i.product_id WHERE i.grupo_id = ?""",
+            (grupo_id,))}
+        unidad = ('kg' if unidades == {'kg'} else
+                  'u' if unidades <= {'u'} else 'mixto')
+        return filas, abiertos, unidad
+
     def buscar_productos(self, texto: str, limite: int = 200) -> list:
         """Productos cuyo nombre o código contiene el texto (sin importar
-        tildes ni mayúsculas); no incluye los artículos 'Varios'."""
-        texto = _normalizar((texto or '').strip())
-        like = f"%{texto}%"
-        rows = self.execute_query(
-            """SELECT id, barcode, name, price FROM products
-               WHERE barcode NOT LIKE 'VAR%' AND archivado = 0
-                 AND (norm(name) LIKE ? OR barcode LIKE ?)
-               ORDER BY name LIMIT ?""", (like, like, limite))
-        return rows
+        tildes ni mayúsculas); no incluye los artículos 'Varios'. Con varias
+        palabras ("pan dulce") tienen que estar todas, en cualquier orden.
+        Primero salen los que empiezan con lo escrito."""
+        palabras = _normalizar((texto or '').strip()).split()
+        if not palabras:                     # sin texto: todos, por nombre
+            return self.execute_query(
+                """SELECT id, barcode, name, price, stock, unidad
+                   FROM products WHERE barcode NOT LIKE 'VAR%'
+                     AND archivado = 0 ORDER BY name LIMIT ?""", (limite,))
+        condiciones = " AND ".join(
+            "(norm(name) LIKE ? OR barcode LIKE ?)" for _ in palabras)
+        params = []
+        for w in palabras:
+            params += [f"%{w}%", f"%{w}%"]
+        params += [f"{palabras[0]}%", limite]
+        return self.execute_query(
+            f"""SELECT id, barcode, name, price, stock, unidad FROM products
+                WHERE barcode NOT LIKE 'VAR%' AND archivado = 0
+                  AND {condiciones}
+                ORDER BY (norm(name) LIKE ?) DESC, name LIMIT ?""",
+            tuple(params))
 
     # ===== Pedidos a proveedores =====
 

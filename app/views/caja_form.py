@@ -462,7 +462,8 @@ class CajaForm(ttk.Frame):
         elif data['cerrada']:
             self.estado_label.configure(
                 text=f"Caja cerrada. Efectivo contado: ${data['efectivo_contado']:.2f}"
-                     + (f" (diferencia: ${data['diferencia']:+.2f})"
+                     + (f" (diferencia: ${data['diferencia']:+.2f}). "
+                        "Modo dueño: podés corregirla."
                         if owner_lock.unlocked else ""))
         elif not data['es_hoy']:
             self.estado_label.configure(
@@ -475,7 +476,11 @@ class CajaForm(ttk.Frame):
         self.guardar_fondo_button.configure(state=estado_edicion)
         self.agregar_movimiento_button.configure(state=estado_edicion)
         self.eliminar_movimiento_button.configure(state=estado_edicion)
-        self.cerrar_button.configure(state=estado_edicion)
+        self.cerrar_button.configure(
+            state=estado_edicion,
+            text=("🔒 Corregir cierre" if owner_lock.unlocked
+                  else "🔒 Caja cerrada") if data['cerrada']
+            else "🔒 Cerrar Caja")
         self.descripcion_entry.configure(state=estado_edicion)
         self.monto_entry.configure(state=estado_edicion)
         for btn in self.tipo_buttons.values():
@@ -557,7 +562,7 @@ class CajaForm(ttk.Frame):
                 return
             if not messagebox.askyesno(
                 "Confirmar cierre",
-                "Una vez cerrada, la caja de hoy no se puede volver a editar.\n"
+                "Una vez cerrada, solo el dueño puede volver a corregirla.\n"
                 "¿Confirmar el cierre?"
             ):
                 return

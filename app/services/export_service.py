@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.utils import monto
+from app.utils import monto, texto_cantidad
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -174,6 +174,68 @@ class ExportService:
                 for cell in row:
                     cell.border = thin_border
 
+        wb.save(filename)
+        return str(filename)
+
+    def export_estadistica_grupo(self, grupo: str, desde: str, hasta: str,
+                                 r: dict, unidad: str) -> str:
+        """Exporta la estadística de un grupo de productos (por día, por día
+        de la semana y por semana) a Excel. Devuelve la ruta."""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        nombre = "".join(c if c.isalnum() else "_" for c in grupo)
+        filename = self.output_dir / f"estadistica_{nombre}_{timestamp}.xlsx"
+        medida = {'kg': 'kilos', 'u': 'unidades'}.get(unidad, 'cantidad')
+        negrita = Font(bold=True)
+        cabecera_fill = PatternFill(
+            start_color="366092", end_color="366092", fill_type="solid")
+        cabecera_font = Font(bold=True, color="FFFFFF")
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Resumen"
+        ws.cell(row=1, column=1,
+                value=f"{grupo}: del {desde} al {hasta}").font = Font(
+                    bold=True, size=14)
+        t = r['totales']
+        for i, (etq, val) in enumerate((
+                (f"Total vendido ({medida})", round(t['cantidad'], 3)),
+                ("Total en pesos", round(t['monto'], 2)),
+                ("Días con el local abierto", t['dias_abiertos']),
+                (f"Promedio por día abierto ({medida})",
+                 round(t['promedio'], 3))), start=3):
+            ws.cell(row=i, column=1, value=etq).font = negrita
+            ws.cell(row=i, column=2, value=val)
+        ws.column_dimensions['A'].width = 38
+        ws.column_dimensions['B'].width = 18
+
+        def hoja(titulo, columnas, filas):
+            h = wb.create_sheet(titulo)
+            for c, texto in enumerate(columnas, start=1):
+                celda = h.cell(row=1, column=c, value=texto)
+                celda.fill, celda.font = cabecera_fill, cabecera_font
+                h.column_dimensions[celda.column_letter].width = 22
+            for fila in filas:
+                h.append(fila)
+
+        hoja("Por día", ["Fecha", "Día", f"Vendido ({medida})", "En pesos",
+                         "Local abierto"],
+             [(d['fecha'], ['Lunes', 'Martes', 'Miércoles', 'Jueves',
+                            'Viernes', 'Sábado', 'Domingo'][d['dia_semana']],
+               round(d['cantidad'], 3), round(d['monto'], 2),
+               "Sí" if d['abierto'] else "No") for d in r['dias']])
+        hoja("Por día de la semana",
+             ["Día", f"Promedio ({medida})", "Días contados",
+              "Mejor día", "Día más flojo"],
+             [(s['dia'], round(s['promedio'], 3), s['dias'],
+               round(s['mejor'], 3), round(s['peor'], 3))
+              for s in r['semana_dia']])
+        hoja("Por semana",
+             ["Desde", "Hasta", f"Vendido ({medida})", "En pesos",
+              "Días abiertos", "Cambio vs semana anterior (%)"],
+             [(s['desde'], s['hasta'], round(s['cantidad'], 3),
+               round(s['monto'], 2), s['dias_abiertos'],
+               None if s['variacion'] is None else round(s['variacion'], 1))
+              for s in r['semanas']])
         wb.save(filename)
         return str(filename)
 
@@ -666,7 +728,9 @@ class ExportService:
         ]
         for detail in details:
             nombre = escape(str(detail['producto']))
-            cantidad = detail['cantidad']
+            unidad = detail.get('unidad') or 'u'
+            cantidad = texto_cantidad(detail['cantidad'], unidad)
+            sufijo = "/kg" if unidad == 'kg' else ""
             subtotal = Paragraph(f"{monto(detail['subtotal'])}",
                                  celda_derecha_negrita)
             if con_unit:
@@ -674,7 +738,8 @@ class ExportService:
                 estilos.append(('SPAN', (0, len(filas) - 1),
                                 (1, len(filas) - 1)))
                 filas.append([Paragraph(
-                    f"{cantidad} x {monto(detail['precio'])}", celda_style),
+                    f"{cantidad} x {monto(detail['precio'])}{sufijo}",
+                    celda_style),
                     subtotal])
             else:
                 filas.append([Paragraph(f"{cantidad} x {nombre}",

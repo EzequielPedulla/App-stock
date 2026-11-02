@@ -72,6 +72,66 @@ def texto_monto(valor) -> str:
     return f"{valor:.2f}".replace('.', ',')
 
 
+MAX_KG_POR_LINEA = 100
+
+
+def parse_cantidad(texto, por_peso: bool = False):
+    """Lee una cantidad tipeada. Devuelve None si está vacío y lanza
+    ValueError si no sirve.
+
+    Por unidad: solo enteros positivos (3, 12).
+    Por peso (kilos): 0,5 · 0.350 · 350g · 350 gr · 1,5kg · 1/2 · 3/4.
+    Un número solo se toma como kilos; para gramos hay que escribir la g
+    (así "250" no se carga por error como 250 kilos: más de
+    100 kg por línea se rechaza)."""
+    t = str(texto or '').strip().lower().replace(' ', '')
+    if not t:
+        return None
+    if not por_peso:
+        if not t.isdigit() or int(t) <= 0:
+            raise ValueError("cantidad inválida")
+        return int(t)
+    factor = 1.0
+    for sufijo, f in (('kilos', 1.0), ('kilo', 1.0), ('kgs', 1.0),
+                      ('kg', 1.0), ('gramos', 0.001), ('gramo', 0.001),
+                      ('grs', 0.001), ('gr', 0.001), ('g', 0.001)):
+        if t.endswith(sufijo):
+            t, factor = t[:-len(sufijo)], f
+            break
+    if '/' in t:
+        arriba, _, abajo = t.partition('/')
+        valor = float(arriba.replace(',', '.')) / float(abajo.replace(',', '.'))
+    else:
+        valor = float(t.replace(',', '.'))
+    valor *= factor
+    if valor != valor or valor <= 0:
+        raise ValueError("cantidad inválida")
+    valor = round(valor, 6)
+    if valor > MAX_KG_POR_LINEA:
+        raise ValueError("cantidad demasiado grande")
+    return valor
+
+
+def cantidad_numero(q):
+    """Una cantidad como int si es entera (3) o float redondeado si no."""
+    q = float(q)
+    return int(q) if q == int(q) else round(q, 6)
+
+
+def texto_cantidad(q, unidad: str = 'u') -> str:
+    """Cómo se ve una cantidad: '3' por unidad; por peso, '350 g' si es
+    menos de un kilo y '1,25 kg' si no."""
+    q = float(q)
+    if (unidad or 'u') != 'kg':
+        return str(int(q)) if q == int(q) else f"{q:g}".replace('.', ',')
+    if q < 1:
+        gramos = round(q * 1000, 1)
+        return (f"{int(gramos)} g" if gramos == int(gramos)
+                else f"{gramos:g} g".replace('.', ','))
+    kg = round(q, 3)
+    return f"{kg:g}".replace('.', ',') + " kg"
+
+
 def monto(valor) -> str:
     """Pesos con punto de miles y coma decimal, sin centavos si es redondo:
     13500 -> '$13.500', 1500.5 -> '$1.500,50'."""

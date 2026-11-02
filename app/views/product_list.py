@@ -1,5 +1,5 @@
 import ttkbootstrap as ttk
-from ..utils import monto
+from ..utils import monto, texto_cantidad
 from ttkbootstrap.constants import *
 
 
@@ -152,8 +152,10 @@ class ProductList(ttk.Frame):
 
         # Cargar productos filtrados
         for i, product in enumerate(products):
-            precio_formateado = monto(product.price)
-            stock_formateado = f"{int(product.stock)}"
+            por_kilo = product.unidad == 'kg'
+            precio_formateado = monto(product.price) + (
+                " /kg" if por_kilo else "")
+            stock_formateado = texto_cantidad(product.stock, product.unidad)
 
             # El código va como iid: en `values` Tk lo convierte a número y
             # se pierden los ceros del principio (0076... -> 76...).

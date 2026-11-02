@@ -240,7 +240,7 @@ class FiadosController:
             "SELECT * FROM sales WHERE id = ?", (sale_id,))
         items = self.db.execute_query(
             """SELECT p.name AS nombre, sd.quantity AS cantidad,
-                      sd.unit_price AS precio
+                      sd.unit_price AS precio, p.unidad AS unidad
                FROM sale_details sd JOIN products p ON p.id = sd.product_id
                WHERE sd.sale_id = ?""", (sale_id,))
         pagos = self.db.execute_query(

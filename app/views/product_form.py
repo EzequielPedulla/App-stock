@@ -33,11 +33,27 @@ class ProductForm(ttk.Frame):
             filtro=lambda t: all(c in "0123456789.,$ " for c in t))
         self.stock_entry = self._campo(
             3, 2, "Stock (opcional)", "Cantidad en el local, ej: 12",
-            filtro=lambda t: all(c in "-0123456789" for c in t))
+            filtro=lambda t: all(c in "-0123456789,." for c in t))
+
+        # Se vende por unidad o por kilo (en kilo el precio es por kg y en
+        # Ventas se carga el peso o el monto en pesos)
+        ttk.Label(self, text="Se vende por", font=("Segoe UI", 15, "bold")
+                  ).grid(row=5, column=0, sticky='w', pady=(4, 0))
+        self.unidad_combo = ttk.Combobox(
+            self, values=["Unidad", "Kilo (precio por kg)"],
+            state="readonly", font=("Segoe UI", 15))
+        self.unidad_combo.set("Unidad")
+        self.unidad_combo.grid(row=5, column=1, padx=(12, 0), pady=(4, 0),
+                               sticky='ew')
+        self.unidad_combo.bind('<<ComboboxSelected>>', self._on_unidad)
+        self.unidad_ayuda = ttk.Label(
+            self, text="", font=("Segoe UI", 12), foreground="#7b8794")
+        self.unidad_ayuda.grid(row=5, column=2, columnspan=2, sticky='w',
+                               padx=(24, 0), pady=(4, 0))
 
         # Frame para los botones
         frame_botones = ttk.Frame(self)
-        frame_botones.grid(row=5, column=0, columnspan=4, pady=(8, 0),
+        frame_botones.grid(row=6, column=0, columnspan=4, pady=(8, 0),
                            sticky='e')
 
         self.edit_button = ttk.Button(frame_botones, text="Editar",
@@ -116,12 +132,27 @@ class ProductForm(ttk.Frame):
         for entry in self._errores:
             self._limpiar_error(entry)
 
+    def _on_unidad(self, event=None) -> None:
+        por_kilo = self.get_unidad() == 'kg'
+        self.unidad_ayuda.configure(
+            text="El precio es por kilo y el stock en kilos." if por_kilo
+            else "")
+
+    def get_unidad(self) -> str:
+        return 'kg' if self.unidad_combo.get().startswith("Kilo") else 'u'
+
+    def set_unidad(self, unidad: str) -> None:
+        self.unidad_combo.set(
+            "Kilo (precio por kg)" if unidad == 'kg' else "Unidad")
+        self._on_unidad()
+
     def get_product_data(self):
         return {
             'barcode': self.barcode_entry.get(),
             'name': self.name_entry.get().upper(),
             'price': self.price_entry.get(),
-            'stock': self.stock_entry.get()
+            'stock': self.stock_entry.get(),
+            'unidad': self.get_unidad()
         }
 
     def clear_fields(self):
@@ -129,6 +160,7 @@ class ProductForm(ttk.Frame):
         self.name_entry.delete(0, 'end')
         self.price_entry.delete(0, 'end')
         self.stock_entry.delete(0, 'end')
+        self.set_unidad('u')
         self.set_editing_mode(False)
         self.set_action_buttons_state("disabled")
         self.limpiar_errores()

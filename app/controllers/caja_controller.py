@@ -4,6 +4,7 @@ from typing import Any
 from datetime import datetime, timedelta
 from tkinter import messagebox
 from ..utils import numero_monto
+from ..security import owner_lock
 
 from ..models.database import Database
 
@@ -193,8 +194,9 @@ class CajaController:
 
         # Un día sin sesión (nunca se abrió la caja ese día) o ya cerrado
         # queda como consulta. Un día abierto (hoy, o uno anterior que
-        # quedó sin cerrar) se puede seguir editando.
-        bloqueada = cerrada or sesion is None
+        # quedó sin cerrar) se puede seguir editando. Con el modo dueño
+        # activo también se puede corregir una caja ya cerrada.
+        bloqueada = (cerrada and not owner_lock.unlocked) or sesion is None
 
         # Si hoy hay un día anterior que quedó sin cerrar, se avisa para
         # que lo puedan terminar (si no, el fondo inicial de hoy no
@@ -233,7 +235,8 @@ class CajaController:
     def _puede_editar(self) -> bool:
         if self.sesion is None:
             return False
-        return not bool(self.sesion['cerrada'])
+        # Una caja cerrada solo la puede corregir el dueño
+        return not bool(self.sesion['cerrada']) or owner_lock.unlocked
 
     def guardar_fondo_inicial(self) -> None:
         if not self._puede_editar():

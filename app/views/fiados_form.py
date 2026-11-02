@@ -2,7 +2,8 @@ import ttkbootstrap as ttk
 from ttkbootstrap.constants import *
 from tkinter import messagebox
 
-from ..utils import formatear_fecha_hora, monto as moneda, texto_monto
+from ..utils import (formatear_fecha_hora, monto as moneda, texto_monto,
+                     texto_cantidad)
 from ..security import owner_lock, money, TAPADO
 from .estilos import fix_label_backgrounds, es_compacto
 from .cliente_dialogs import _centrar, parse_monto, confirmar_enter
@@ -491,8 +492,9 @@ class FiadosForm(ttk.Frame):
             tabla.column(col, width=ancho, anchor=anchor)
         for it in d['items']:
             tabla.insert('', END, values=(
-                it['nombre'], it['cantidad'], f"{moneda(it['precio'])}",
-                f"{moneda(it['cantidad'] * it['precio'])}"))
+                it['nombre'], texto_cantidad(it['cantidad'], it.get('unidad')),
+                moneda(it['precio']) + ('/kg' if it.get('unidad') == 'kg' else ''),
+                moneda(round(it['cantidad'] * it['precio'], 2))))
         tabla.pack(fill=X)
 
         total = float(v.get('total', 0))

@@ -12,7 +12,7 @@ def test_datos_validos_se_limpian():
     datos, errores = ok(name="  coca   cola  ", price="1.500,50", stock=" 12 ")
     assert errores == {}
     assert datos == {'barcode': '0076625260587', 'name': 'coca cola',
-                     'price': 1500.5, 'stock': 12}
+                     'price': 1500.5, 'stock': 12, 'unidad': 'u'}
 
 
 def test_conserva_ceros_del_codigo():
@@ -64,3 +64,12 @@ def test_nombre_vacio_o_largo():
 def test_varios_errores_a_la_vez():
     _, errores = validar_producto("", "", "", "x")
     assert set(errores) == {'barcode', 'name', 'price', 'stock'}
+
+
+def test_producto_por_kilo_acepta_stock_decimal():
+    datos, errores = validar_producto("111", "PAN", "4500", "12,5", unidad='kg')
+    assert errores == {} and datos['unidad'] == 'kg' and datos['stock'] == 12.5
+
+
+def test_producto_por_unidad_rechaza_stock_decimal():
+    assert 'stock' in validar_producto("111", "PAN", "4500", "12,5")[1]

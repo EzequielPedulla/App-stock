@@ -3,6 +3,13 @@ from ..models.database import Database
 from tkinter import messagebox
 from .. import sounds
 from ..services.validacion_productos import validar_producto
+from ..utils import cantidad_numero, texto_monto
+
+
+def texto_stock(stock) -> str:
+    """Stock para dejar en el campo: 12 o 12,5."""
+    q = cantidad_numero(stock)
+    return str(q).replace('.', ',')
 
 
 class ProductController:
@@ -36,7 +43,7 @@ class ProductController:
             # Validar todos los campos y marcar los que estén mal
             limpio, errores = validar_producto(
                 data['barcode'], data['name'], data['price'], data['stock'],
-                editando=is_editing)
+                editando=is_editing, unidad=data.get('unidad', 'u'))
 
             # Un producto viejo puede tener un código que hoy no pasaría la
             # validación: si no se lo toca, no se le reclama.
@@ -67,7 +74,8 @@ class ProductController:
                 name=limpio['name'].upper(),
                 price=limpio['price'],
                 stock=limpio['stock'],
-                id=self.selected_product.id if is_editing else None
+                id=self.selected_product.id if is_editing else None,
+                unidad=limpio['unidad']
             )
 
             # Guardar o actualizar
@@ -133,9 +141,10 @@ class ProductController:
                 0, self.selected_product.barcode)
             self.product_form.name_entry.insert(0, self.selected_product.name)
             self.product_form.price_entry.insert(
-                0, f"{self.selected_product.price:.2f}")
+                0, texto_monto(self.selected_product.price))
             self.product_form.stock_entry.insert(
-                0, str(self.selected_product.stock))
+                0, texto_stock(self.selected_product.stock))
+            self.product_form.set_unidad(self.selected_product.unidad)
 
             # Cambiar a modo edición
             self.product_form.set_editing_mode(True)

@@ -3,7 +3,8 @@
 from typing import Any
 from tkinter import messagebox
 from app import sounds
-from app.utils import monto
+from app.utils import (monto, parse_cantidad, cantidad_numero,
+                       numero_monto, texto_cantidad)
 import datetime
 
 from ..models.database import Database
@@ -141,7 +142,8 @@ class SaleController:
         self._editing_barcode = barcode
         self.sale_form.show_edit_item_dialog(
             barcode, cart_item['name'],
-            int(cart_item['qty']), float(cart_item['price']))
+            cantidad_numero(cart_item['qty']), float(cart_item['price']),
+            cart_item.get('unidad', 'u'))
 
     def _on_save_edit_item(self) -> None:
         """Aplica la cantidad/precio editados al item del carrito. Si el
@@ -159,7 +161,7 @@ class SaleController:
         if not cart_item:
             return
 
-        old_qty = int(cart_item['qty'])
+        old_qty = float(cart_item['qty'])
         old_price = float(cart_item['price'])
         new_qty = data['qty']
         new_price = data['price']
@@ -172,9 +174,9 @@ class SaleController:
                 del self.temp_stock[barcode]
         self.temp_stock[barcode] = self.temp_stock.get(barcode, 0) + new_qty
 
-        cart_item['qty'] = new_qty
+        cart_item['qty'] = cantidad_numero(new_qty)
         cart_item['price'] = new_price
-        cart_item['subtotal'] = new_qty * new_price
+        cart_item['subtotal'] = round(new_qty * new_price, 2)
 
         self._update_table()
 
@@ -206,9 +208,10 @@ class SaleController:
             return
 
         item = selected_items[0]
-        values = self.sale_form.tree.item(item)['values']
         barcode = str(item)
-        qty = int(values[2])
+        en_carrito = next(
+            (i for i in self.items if str(i['barcode']) == barcode), None)
+        qty = float(en_carrito['qty']) if en_carrito else 0
 
         if messagebox.askyesno("Confirmar", "¿Desea eliminar este producto de la venta?"):
             if barcode in self.temp_stock:
@@ -320,7 +323,10 @@ class SaleController:
         self.sale_form.barcode_entry.delete(0, 'end')
         self.sale_form.barcode_entry.insert(0, data['barcode'])
         self.sale_form.qty_entry.delete(0, 'end')
-        self.sale_form.qty_entry.insert(0, str(data['qty']))
+        producto = self.db.get_product_by_barcode(data['barcode'])
+        # Un producto por kilo sin peso pedido abre el diálogo de peso
+        if not (producto and producto.unidad == 'kg' and data['qty'] == 1):
+            self.sale_form.qty_entry.insert(0, str(data['qty']))
         self.add_item()
 
     def add_item(self):
@@ -332,10 +338,37 @@ class SaleController:
             messagebox.showerror("Error", "Ingresá un código de barras válido")
             return
 
-        # Si no hay cantidad, usar 1 por defecto
-        if not qty_str:
-            qty = 1
-        else:
+        # Buscar producto
+        product = self.db.get_product_by_barcode(barcode)
+        por_peso = bool(product) and product.unidad == 'kg'
+
+        # Cantidad: por unidad, un entero (1 si no se puso); por peso, los
+        # kilos o gramos tipeados o, si no se puso nada, el diálogo de peso
+        # (donde se puede decir cuántos pesos se quieren y se calcula).
+        qty = 1
+        if por_peso:
+            if qty_str:
+                try:
+                    if qty_str.startswith('$'):
+                        # "$1000": cuántos pesos quiere el cliente
+                        pesos = numero_monto(qty_str)
+                        if pesos <= 0 or not product.price:
+                            raise ValueError
+                        qty = round(pesos / float(product.price), 6)
+                    else:
+                        qty = parse_cantidad(qty_str, True)
+                except ValueError:
+                    messagebox.showerror(
+                        "Error", "Ingresá el peso (0,5 · 350g · 1/2) o los "
+                        "pesos con $ (ej: $1000)")
+                    return
+            else:
+                qty = self.sale_form.pedir_peso(product.name, product.price)
+                if qty is None:
+                    self.sale_form.barcode_entry.delete(0, 'end')
+                    self.sale_form.barcode_entry.focus()
+                    return
+        elif qty_str:
             try:
                 qty = int(qty_str)
                 if qty <= 0:
@@ -344,8 +377,6 @@ class SaleController:
                 messagebox.showerror("Error", "Ingresá una cantidad válida")
                 return
 
-        # Buscar producto
-        product = self.db.get_product_by_barcode(barcode)
         if not product:
             if messagebox.askyesno(
                 "Producto no encontrado",
@@ -367,8 +398,8 @@ class SaleController:
                 self.temp_stock[barcode] = self.temp_stock.get(
                     barcode, 0) + qty
                 # Actualizar cantidad y subtotal
-                item['qty'] = int(item['qty']) + qty
-                item['subtotal'] = item['qty'] * float(item['price'])
+                item['qty'] = cantidad_numero(float(item['qty']) + qty)
+                item['subtotal'] = round(item['qty'] * float(item['price']), 2)
                 self._update_table()
                 self._clear_form()
                 sounds.ok()
@@ -381,9 +412,10 @@ class SaleController:
         new_item = {
             'barcode': product.barcode,
             'name': product.name,
-            'qty': qty,
+            'qty': cantidad_numero(qty),
+            'unidad': product.unidad,
             'price': float(product.price),
-            'subtotal': qty * float(product.price)
+            'subtotal': round(qty * float(product.price), 2)
         }
         self.items.append(new_item)
         self._update_table()
@@ -400,9 +432,10 @@ class SaleController:
         # Insertar los items actualizados
         for i, item in enumerate(self.items):
             # Asegurarse de que los valores sean del tipo correcto
-            qty = int(item['qty'])
+            qty = float(item['qty'])
             price = float(item['price'])
-            subtotal = qty * price
+            subtotal = round(qty * price, 2)
+            unidad = item.get('unidad', 'u')
 
             # Actualizar el subtotal en el item
             item['subtotal'] = subtotal
@@ -410,9 +443,9 @@ class SaleController:
             values = (
                 item['barcode'],
                 item['name'],
-                str(qty),
-                f"{monto(price)}",
-                f"{monto(subtotal)}"
+                texto_cantidad(qty, unidad),
+                monto(price) + ("/kg" if unidad == 'kg' else ""),
+                monto(subtotal)
             )
             # Insertar con tags para alternar colores
             self.sale_form.tree.insert('', 'end', iid=str(item['barcode']),
@@ -424,13 +457,15 @@ class SaleController:
         self.sale_form.tree.tag_configure('oddrow', background='white')
 
         # Actualizar el total
-        total = sum(float(item['subtotal']) for item in self.items)
+        total = round(sum(float(item['subtotal']) for item in self.items), 2)
         self.sale_form.total_value = total
         self.sale_form.total_label.config(text=f"Total: {monto(total)}")
 
         # Actualizar el contador de productos (suma de cantidades, no de
         # líneas: 2 Coca-Colas + 3 panes son "5 productos")
-        unit_count = sum(int(item['qty']) for item in self.items)
+        unit_count = sum(
+            1 if i.get('unidad') == 'kg' else int(i['qty'])
+            for i in self.items)
         label = "1 producto" if unit_count == 1 else f"{unit_count} productos"
         self.sale_form.count_label.config(text=label)
 
@@ -551,7 +586,7 @@ class SaleController:
                     self.db.add_sale_detail(
                         sale_id=sale_id,
                         product_id=varios_product.id,
-                        quantity=int(item['qty']),
+                        quantity=cantidad_numero(item['qty']),
                         unit_price=float(item['price']),
                         commit=False
                     )
@@ -568,7 +603,7 @@ class SaleController:
                         self.db.add_sale_detail(
                             sale_id=sale_id,
                             product_id=product.id,
-                            quantity=int(item['qty']),
+                            quantity=cantidad_numero(item['qty']),
                             unit_price=float(item['price']),
                             commit=False
                         )
@@ -577,7 +612,7 @@ class SaleController:
             for barcode, qty in self.temp_stock.items():
                 product = self.db.get_product_by_barcode(barcode)
                 if product:
-                    product.stock -= qty
+                    product.stock = round(product.stock - qty, 6)
                     self.db.update_product(product, commit=False)
 
             # Recién acá, con todo registrado sin errores, se confirma de una

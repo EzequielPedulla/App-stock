@@ -4,7 +4,7 @@ from tkinter import messagebox
 from datetime import date, datetime, timedelta
 import tkinter as tk
 
-from ..utils import formatear_fecha_hora, monto
+from ..utils import formatear_fecha_hora, monto, texto_cantidad
 from ..security import owner_lock, money
 from ..services.indicadores import (
     calcular_indicadores, dias_de_la_semana, horas_fuertes, horas_flojas,
@@ -38,6 +38,7 @@ def cantidad(valor: float) -> str:
 
 
 from .ticket_dialog import show_ticket_dialog
+from .estadisticas_dialog import show_estadisticas_dialog
 
 class ReportForm(ttk.Frame):
     def __init__(self, parent, **kwargs):
@@ -100,6 +101,11 @@ class ReportForm(ttk.Frame):
                 atajos, text=texto, bootstyle="secondary-outline",
                 command=lambda r=rango: self._set_atajo_periodo(r)
             ).pack(side=LEFT, padx=(0, 8))
+
+        ttk.Button(
+            atajos, text="📈 Estadística de productos", bootstyle="info",
+            command=lambda: show_estadisticas_dialog(self.winfo_toplevel())
+        ).pack(side=RIGHT)
 
         self.periodo_aviso = ttk.Label(
             card, text="", font=("Segoe UI", 14, "bold"),
@@ -1082,8 +1088,9 @@ class ReportForm(ttk.Frame):
                 "", END,
                 values=(
                     detail['producto'],
-                    detail['cantidad'],
-                    f"{monto(detail['precio'])}",
+                    texto_cantidad(detail['cantidad'], detail.get('unidad')),
+                    monto(detail['precio']) + (
+                        "/kg" if detail.get('unidad') == 'kg' else ""),
                     f"{monto(detail['subtotal'])}"
                 ),
                 tags=('evenrow' if i % 2 == 0 else 'oddrow',)

@@ -180,7 +180,9 @@ class ReportController:
         """
         query = """
             SELECT p.name as producto, sd.quantity as cantidad,
-                   sd.unit_price as precio, (sd.quantity * sd.unit_price) as subtotal
+                   p.unidad as unidad,
+                   sd.unit_price as precio,
+                   ROUND(sd.quantity * sd.unit_price, 2) as subtotal
             FROM sale_details sd
             JOIN products p ON sd.product_id = p.id
             WHERE sd.sale_id = ?
