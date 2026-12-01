@@ -156,12 +156,12 @@ class Database:
             )
         ''')
 
-        # Atajos de Ventas: productos que se pasan seguido, en el orden en
-        # que aparecen los botones (posición 1, 2, 3...)
+        # Atajos de Ventas: un número corto elegido por el dueño que, al
+        # escribirlo en el código de barras, vale como ese producto.
         self.cursor.execute('''
-            CREATE TABLE IF NOT EXISTS atajos_productos (
-                posicion INTEGER PRIMARY KEY,
-                product_id INTEGER NOT NULL,
+            CREATE TABLE IF NOT EXISTS atajos_codigos (
+                codigo VARCHAR(6) PRIMARY KEY,
+                product_id INTEGER NOT NULL UNIQUE,
                 FOREIGN KEY (product_id) REFERENCES products(id)
             )
         ''')
@@ -1154,7 +1154,7 @@ class Database:
                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
                GROUP BY p.id, p.name
                ORDER BY cantidad DESC, monto DESC
-               LIMIT 20""", rango)
+               LIMIT 100""", rango)
         # Lo vendido como "Varios" (sin producto cargado) no se puede
         # ranquear: se informa aparte, con su peso en el total vendido.
         detalle = self.execute_query(
@@ -1333,27 +1333,61 @@ class Database:
                 "VALUES (?, ?)", (grupo_id, pid))
         self.connection.commit()
 
-    # ===== Atajos de productos (botones rápidos en Ventas) =====
+    # ===== Atajos de productos (número corto = código de barras) =====
 
-    MAX_ATAJOS = 100
+    @staticmethod
+    def normalizar_atajo(texto: str):
+        """'007' -> '7'. None si no es un número de 1 a 6 cifras (mayor que
+        0): así nunca se confunde con un código de barras real."""
+        t = (texto or '').strip()
+        if not t.isdigit() or len(t) > 6 or int(t) == 0:
+            return None
+        return str(int(t))
 
     def get_atajos(self) -> list:
-        """Productos de los botones de atajo, en orden (los archivados no
-        aparecen)."""
+        """Atajos con su producto, ordenados por número (los productos
+        archivados no figuran)."""
         return self.execute_query(
-            """SELECT p.id, p.barcode, p.name, p.price, p.unidad
-               FROM atajos_productos a JOIN products p ON p.id = a.product_id
-               WHERE p.archivado = 0 ORDER BY a.posicion""")
+            """SELECT a.codigo, p.id, p.barcode, p.name, p.price, p.unidad
+               FROM atajos_codigos a JOIN products p ON p.id = a.product_id
+               WHERE p.archivado = 0
+               ORDER BY CAST(a.codigo AS INTEGER)""")
 
-    def set_atajos(self, product_ids: list) -> None:
-        """Deja los atajos exactamente con esos productos, en ese orden."""
-        ids = list(dict.fromkeys(int(i) for i in product_ids))[:self.MAX_ATAJOS]
-        self.cursor.execute("DELETE FROM atajos_productos")
-        for pos, pid in enumerate(ids, start=1):
+    def set_atajos(self, pares: list) -> None:
+        """Deja los atajos exactamente con estos pares (número, id de
+        producto). Los números no se pueden repetir ni coincidir con el
+        código de barras de un producto."""
+        vistos = {}
+        for codigo, pid in pares:
+            c = self.normalizar_atajo(str(codigo))
+            if c is None:
+                raise ValueError(
+                    f"«{codigo}» no sirve: usá un número de 1 a 6 cifras.")
+            if c in vistos:
+                raise ValueError(f"El número {c} está repetido.")
+            if self.execute_query(
+                    "SELECT 1 FROM products WHERE barcode = ?", (c,)):
+                raise ValueError(
+                    f"El número {c} ya es el código de barras de un "
+                    "producto: elegí otro.")
+            vistos[c] = int(pid)
+        self.cursor.execute("DELETE FROM atajos_codigos")
+        for c, pid in vistos.items():
             self.cursor.execute(
-                "INSERT INTO atajos_productos (posicion, product_id) "
-                "VALUES (?, ?)", (pos, pid))
+                "INSERT INTO atajos_codigos (codigo, product_id) VALUES (?, ?)",
+                (c, pid))
         self.connection.commit()
+
+    def get_barcode_por_atajo(self, texto: str):
+        """Código de barras del producto asignado a ese número, o None."""
+        c = self.normalizar_atajo(texto)
+        if c is None:
+            return None
+        r = self.execute_query(
+            """SELECT p.barcode FROM atajos_codigos a
+               JOIN products p ON p.id = a.product_id
+               WHERE a.codigo = ? AND p.archivado = 0""", (c,))
+        return r[0]['barcode'] if r else None
 
     def get_mas_vendidos(self, limite: int = 12, dias: int = 90) -> list:
         """Los productos que más veces se vendieron en los últimos `dias`

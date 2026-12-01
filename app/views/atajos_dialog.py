@@ -1,5 +1,6 @@
-"""Elegir los productos de los botones de atajo de Ventas: se buscan, se
-agregan y se ordenan (el primero es el botón 1 / Alt+1)."""
+"""Atajos de productos: a cada producto que se pasa seguido se le asigna un
+número corto. En Ventas, escribir ese número en el código de barras vale
+como escanear el producto."""
 
 from tkinter import messagebox
 
@@ -18,13 +19,13 @@ def _precio(p) -> str:
 def show_atajos_dialog(parent) -> bool:
     """Devuelve True si se guardaron cambios."""
     db = Database()
-    maximo = db.MAX_ATAJOS
-    elegidos = [dict(p) for p in db.get_atajos()]   # en orden
+    # número (str) -> producto, lo que está armado en pantalla
+    asignados = {a['codigo']: dict(a) for a in db.get_atajos()}
     guardado = {'ok': False}
 
     dialog = ttk.Toplevel(parent)
     dialog.title("Atajos de productos")
-    dialog.geometry("1120x700")
+    dialog.geometry("1160x720")
     dialog.transient(parent)
     dialog.grab_set()
     _centrar(dialog)
@@ -33,12 +34,11 @@ def show_atajos_dialog(parent) -> bool:
     main.pack(fill=BOTH, expand=True)
     ttk.Label(main, text="⭐ Atajos de productos",
               font=("Segoe UI", 20, "bold")).pack(anchor=W)
-    ttk.Label(main, text=f"Elegí hasta {maximo} productos que se pasan "
-                         "seguido. Van a aparecer como botones en Ventas, de "
-                         "a 12 por página (los primeros 9 de cada página "
-                         "también con Alt+1 … Alt+9). Doble clic o Enter "
-                         "agrega el producto.",
-              font=("Segoe UI", 13), foreground="#566573", wraplength=1050,
+    ttk.Label(main, text="Ponele un número corto a los productos que pasás "
+                         "seguido. Después, en Ventas, escribí ese número en "
+                         "el código de barras y se agrega el producto, igual "
+                         "que si lo escanearas.",
+              font=("Segoe UI", 13), foreground="#566573", wraplength=1100,
               justify=LEFT).pack(anchor=W, pady=(0, 8))
 
     botones = ttk.Frame(main)
@@ -46,7 +46,7 @@ def show_atajos_dialog(parent) -> bool:
     cuerpo = ttk.Frame(main)
     cuerpo.pack(fill=BOTH, expand=True)
 
-    # --- izquierda: buscador ---
+    # --- izquierda: buscar el producto ---
     izq = ttk.Frame(cuerpo)
     izq.pack(side=LEFT, fill=BOTH, expand=True)
     fila_b = ttk.Frame(izq)
@@ -66,24 +66,38 @@ def show_atajos_dialog(parent) -> bool:
     res.pack(fill=BOTH, expand=True)
     resultados = {}
 
-    # --- medio: acciones ---
+    # --- medio: número y acciones ---
     medio = ttk.Frame(cuerpo)
-    medio.pack(side=LEFT, padx=12)
+    medio.pack(side=LEFT, padx=14)
+    ttk.Label(medio, text="Número:", font=("Segoe UI", 15, "bold")
+              ).pack(anchor=W, pady=(40, 2))
+    numero = ttk.Entry(medio, font=("Segoe UI", 20), width=8, justify=CENTER)
+    numero.pack(pady=(0, 12))
 
-    # --- derecha: los elegidos, en orden ---
+    # --- derecha: lo ya asignado ---
     der = ttk.Frame(cuerpo)
     der.pack(side=LEFT, fill=BOTH, expand=True)
     total = ttk.Label(der, text="", font=("Segoe UI", 15, "bold"))
     total.pack(anchor=W, pady=(0, 30))
     lista = ttk.Treeview(der, columns=("n", "nombre", "precio"),
                          show="headings", selectmode="browse", height=14)
-    lista.heading("n", text="Botón", anchor="center")
+    lista.heading("n", text="Número", anchor="center")
     lista.heading("nombre", text="Producto", anchor="center")
     lista.heading("precio", text="Precio", anchor="center")
-    lista.column("n", width=60, anchor="center")
-    lista.column("nombre", width=280, anchor="w")
+    lista.column("n", width=80, anchor="center")
+    lista.column("nombre", width=290, anchor="w")
     lista.column("precio", width=110, anchor="center")
     lista.pack(fill=BOTH, expand=True)
+
+    def proximo_libre() -> str:
+        n = 1
+        while str(n) in asignados:
+            n += 1
+        return str(n)
+
+    def poner_numero(texto: str):
+        numero.delete(0, 'end')
+        numero.insert(0, texto)
 
     def buscar(*_):
         for i in res.get_children():
@@ -94,102 +108,135 @@ def show_atajos_dialog(parent) -> bool:
             cuenta.configure(text="Escribí al menos 2 letras o números.")
             return
         productos = db.buscar_productos(texto, 100)
-        ya = {p['id'] for p in elegidos}
+        con_numero = {a['id'] for a in asignados.values()}
         for p in productos:
             resultados[str(p['id'])] = dict(p)
             res.insert('', END, iid=str(p['id']),
                        values=(p['name'], _precio(p)),
-                       tags=('ya',) if p['id'] in ya else ())
+                       tags=('ya',) if p['id'] in con_numero else ())
         cuenta.configure(text="Sin resultados." if not productos
                          else f"{len(productos)} resultados")
     res.tag_configure('ya', foreground='#7b8794')
 
-    def refrescar(seleccionar: int = None):
+    def refrescar(seleccionar: str = None):
         for i in lista.get_children():
             lista.delete(i)
-        for n, p in enumerate(elegidos, start=1):
-            lista.insert('', END, iid=str(p['id']),
-                         values=(n, p['name'], _precio(p)))
-        total.configure(text=f"{len(elegidos)} de {maximo} atajos")
-        if seleccionar is not None and str(seleccionar) in lista.get_children():
-            lista.selection_set(str(seleccionar))
+        for c in sorted(asignados, key=int):
+            a = asignados[c]
+            lista.insert('', END, iid=c,
+                         values=(c, a['name'], _precio(a)))
+        total.configure(text=f"{len(asignados)} atajos")
+        if seleccionar in lista.get_children():
+            lista.selection_set(seleccionar)
+        con_numero = {a['id'] for a in asignados.values()}
         for iid in res.get_children():
-            ya = int(iid) in {p['id'] for p in elegidos}
-            res.item(iid, tags=('ya',) if ya else ())
+            res.item(iid, tags=('ya',) if int(iid) in con_numero else ())
+
+    def validar_numero(texto: str, para_producto: int):
+        """Devuelve el número normalizado, o None si no sirve (ya avisó)."""
+        c = db.normalizar_atajo(texto)
+        if c is None:
+            messagebox.showerror(
+                "Número", "Poné un número de 1 a 6 cifras (por ejemplo 5 o "
+                "27).", parent=dialog)
+            return None
+        dueno = asignados.get(c)
+        if dueno and dueno['id'] != para_producto:
+            messagebox.showerror(
+                "Número", f"El {c} ya es de «{dueno['name']}». Elegí otro "
+                "número.", parent=dialog)
+            return None
+        if db.execute_query("SELECT 1 FROM products WHERE barcode = ?", (c,)):
+            messagebox.showerror(
+                "Número", f"El {c} ya es el código de barras de un "
+                "producto. Elegí otro número.", parent=dialog)
+            return None
+        return c
 
     def agregar(event=None):
-        sel = res.selection() or (res.get_children()[:1] if event is not None
-                                  and event.keysym == 'Return' else ())
-        for iid in sel:
-            p = resultados.get(iid)
-            if not p or any(x['id'] == p['id'] for x in elegidos):
-                continue
-            if len(elegidos) >= maximo:
-                messagebox.showinfo(
-                    "Atajos", f"Ya hay {maximo} atajos. Sacá alguno para "
-                              "poner otro.", parent=dialog)
-                break
-            elegidos.append(p)
-            refrescar(p['id'])
+        sel = res.selection()
+        if not sel and event is not None and event.keysym == 'Return':
+            sel = res.get_children()[:1]
+        if not sel:
+            messagebox.showinfo(
+                "Atajos", "Primero buscá y tocá un producto de la lista de "
+                "la izquierda.", parent=dialog)
+            return "break"
+        p = resultados[sel[0]]
+        c = validar_numero(numero.get() or proximo_libre(), p['id'])
+        if c is None:
+            return "break"
+        # un producto tiene un solo número: si ya tenía otro, se cambia
+        for k in [k for k, a in asignados.items() if a['id'] == p['id']]:
+            del asignados[k]
+        asignados[c] = {'codigo': c, 'id': p['id'], 'barcode': p['barcode'],
+                        'name': p['name'], 'price': p['price'],
+                        'unidad': p['unidad']}
+        refrescar(c)
+        poner_numero(proximo_libre())
+        busqueda.focus()
+        busqueda.select_range(0, 'end')
         return "break"
+
+    def cambiar_numero():
+        sel = lista.selection()
+        if not sel:
+            messagebox.showinfo(
+                "Atajos", "Tocá primero el atajo de la lista de la derecha.",
+                parent=dialog)
+            return
+        a = asignados[sel[0]]
+        c = validar_numero(numero.get(), a['id'])
+        if c is None or c == sel[0]:
+            return
+        del asignados[sel[0]]
+        a['codigo'] = c
+        asignados[c] = a
+        refrescar(c)
 
     def quitar(event=None):
         sel = lista.selection()
         if sel:
-            elegidos[:] = [p for p in elegidos if str(p['id']) != sel[0]]
+            asignados.pop(sel[0], None)
             refrescar()
+            poner_numero(proximo_libre())
         return "break"
 
-    def mover(delta: int):
-        sel = lista.selection()
-        if not sel:
-            return
-        pid = int(sel[0])
-        i = next(n for n, p in enumerate(elegidos) if p['id'] == pid)
-        j = i + delta
-        if 0 <= j < len(elegidos):
-            elegidos[i], elegidos[j] = elegidos[j], elegidos[i]
-            refrescar(pid)
-
     def sugerir():
-        try:
-            n = int(top_var.get())
-            if not 1 <= n <= maximo:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror(
-                "Atajos", f"Poné un número de 1 a {maximo} en «Top».",
-                parent=dialog)
-            return
-        top = [dict(p) for p in db.get_mas_vendidos(n)]
+        top = [dict(p) for p in db.get_mas_vendidos(12)]
         if not top:
             messagebox.showinfo(
                 "Atajos", "Todavía no hay ventas para sugerir.", parent=dialog)
             return
-        if elegidos and not messagebox.askyesno(
-                "Sugerir", "Esto reemplaza los atajos que armaste acá por "
-                "los productos más vendidos de los últimos 90 días. "
-                "¿Seguir?", parent=dialog):
+        if asignados and not messagebox.askyesno(
+                "Sugerir", "Esto reemplaza los atajos de acá por los 12 "
+                "productos más vendidos de los últimos 90 días, numerados "
+                "del 1 al 12. ¿Seguir?", parent=dialog):
             return
-        elegidos[:] = top
+        asignados.clear()
+        for n, p in enumerate(top, start=1):
+            if db.execute_query(
+                    "SELECT 1 FROM products WHERE barcode = ?", (str(n),)):
+                continue
+            asignados[str(n)] = {
+                'codigo': str(n), 'id': p['id'], 'barcode': p['barcode'],
+                'name': p['name'], 'price': p['price'], 'unidad': p['unidad']}
         refrescar()
+        poner_numero(proximo_libre())
+
+    def al_elegir_atajo(event=None):
+        sel = lista.selection()
+        if sel:
+            poner_numero(sel[0])
+    lista.bind('<<TreeviewSelect>>', al_elegir_atajo)
 
     ttk.Button(medio, text="Agregar ▶", bootstyle="success", width=16,
-               command=agregar).pack(pady=(60, 6))
+               command=agregar).pack(pady=(0, 6))
+    ttk.Button(medio, text="Cambiar número", bootstyle="secondary", width=16,
+               command=cambiar_numero).pack(pady=(0, 6))
     ttk.Button(medio, text="◀ Quitar", bootstyle="warning-outline", width=16,
                command=quitar).pack(pady=(0, 24))
-    ttk.Button(medio, text="▲ Subir", bootstyle="secondary", width=16,
-               command=lambda: mover(-1)).pack(pady=(0, 6))
-    ttk.Button(medio, text="▼ Bajar", bootstyle="secondary", width=16,
-               command=lambda: mover(1)).pack(pady=(0, 24))
-    fila_top = ttk.Frame(medio)
-    fila_top.pack(pady=(0, 6))
-    ttk.Label(fila_top, text="Top:", font=("Segoe UI", 14, "bold")
-              ).pack(side=LEFT, padx=(0, 6))
-    top_var = ttk.StringVar(value="12")
-    ttk.Spinbox(fila_top, from_=1, to=maximo, width=5, textvariable=top_var,
-                font=("Segoe UI", 14)).pack(side=LEFT)
-    ttk.Button(medio, text="✨ Sugerir los\nmás vendidos", width=16,
+    ttk.Button(medio, text="✨ Sugerir los\n12 más vendidos", width=16,
                bootstyle="info-outline", command=sugerir).pack()
     ttk.Label(medio, text="(últimos 90 días)", font=("Segoe UI", 11),
               foreground="#566573").pack()
@@ -201,11 +248,15 @@ def show_atajos_dialog(parent) -> bool:
     busqueda.bind('<Return>', agregar)
     res.bind('<Double-1>', agregar)
     res.bind('<Return>', agregar)
-    lista.bind('<Double-1>', quitar)
+    numero.bind('<Return>', agregar)
     lista.bind('<Delete>', quitar)
 
     def guardar():
-        db.set_atajos([p['id'] for p in elegidos])
+        try:
+            db.set_atajos([(c, a['id']) for c, a in asignados.items()])
+        except ValueError as e:
+            messagebox.showerror("Atajos", str(e), parent=dialog)
+            return
         guardado['ok'] = True
         dialog.destroy()
 
@@ -215,6 +266,7 @@ def show_atajos_dialog(parent) -> bool:
                command=dialog.destroy).pack(side=RIGHT)
     dialog.bind('<Escape>', lambda e: dialog.destroy())
     refrescar()
+    poner_numero(proximo_libre())
     busqueda.focus()
     parent.wait_window(dialog)
     return guardado['ok']

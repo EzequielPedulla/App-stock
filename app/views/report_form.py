@@ -241,8 +241,22 @@ class ReportForm(ttk.Frame):
         self.horas_flojas_tree = tabla_horas(
             "Horas en que menos se vende (con el local abierto)", "#c0392b")
 
-        # Pestaña 3: qué se vende (los 20 más vendidos)
-        tab_prod = nueva_tab('top', "🛒 Top 20")
+        # Pestaña 3: qué se vende (los más vendidos; se elige cuántos, hasta 100)
+        tab_prod = nueva_tab('top', "🛒 Más vendidos")
+        fila_n = ttk.Frame(tab_prod)
+        fila_n.pack(fill=X, pady=(0, 6))
+        ttk.Label(fila_n, text="Mostrar los", font=("Segoe UI", 14)
+                  ).pack(side=LEFT, padx=(0, 6))
+        self._top_var = tk.StringVar(value="20")
+        self.top_spin = ttk.Spinbox(
+            fila_n, from_=1, to=100, width=5, textvariable=self._top_var,
+            font=("Segoe UI", 14), command=self._refrescar_top)
+        self.top_spin.pack(side=LEFT)
+        ttk.Label(fila_n, text="más vendidos (hasta 100)",
+                  font=("Segoe UI", 14)).pack(side=LEFT, padx=(6, 0))
+        for ev in ('<KeyRelease>', '<Return>', '<FocusOut>'):
+            self.top_spin.bind(ev, lambda e: self._refrescar_top())
+        self._ultimo_resumen = None
         fila_top = ttk.Frame(tab_prod)
         fila_top.pack(fill=X)
         self.periodo_prod_tree = ttk.Treeview(
@@ -498,7 +512,19 @@ class ReportForm(ttk.Frame):
                     h['franja'], pesos(h['promedio']),
                     cantidad(h['ventas_por_dia']), self._txt_pct(h['pct'])))
 
+    def _top_n(self) -> int:
+        """Cuántos productos mostrar (1 a 100; 20 si lo escrito no sirve)."""
+        try:
+            return max(1, min(100, int(self._top_var.get())))
+        except ValueError:
+            return 20
+
+    def _refrescar_top(self) -> None:
+        if self._ultimo_resumen is not None:
+            self._llenar_top(self._ultimo_resumen)
+
     def _llenar_top(self, resumen: dict) -> None:
+        self._ultimo_resumen = resumen
         for i in self.periodo_prod_tree.get_children():
             self.periodo_prod_tree.delete(i)
         if not owner_lock.unlocked:
@@ -507,7 +533,7 @@ class ReportForm(ttk.Frame):
             self.periodo_varios_label.configure(text="")
             return
         top = top_productos(resumen)
-        for f in top['filas']:
+        for f in top['filas'][:self._top_n()]:
             self.periodo_prod_tree.insert('', END, values=(
                 f['puesto'], f['producto'], f['unidades'], pesos(f['monto']),
                 self._txt_pct(f['pct'])))
@@ -543,7 +569,7 @@ class ReportForm(ttk.Frame):
             return
         if self.report_controller and ensure_unlocked(self):
             self.report_controller.export_period_summary_to_excel(
-                fechas[0].isoformat(), fechas[1].isoformat())
+                fechas[0].isoformat(), fechas[1].isoformat(), self._top_n())
 
     def _hoy_str(self) -> str:
         return datetime.now().strftime('%Y-%m-%d')

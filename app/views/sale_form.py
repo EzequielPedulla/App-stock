@@ -97,6 +97,12 @@ class SaleForm(ttk.Frame):
         self.search_button.grid(row=3, column=3, sticky=tk.E,
                                 padx=(10, 0), pady=5)
 
+        # Atajos: números cortos que valen como un código de barras
+        self.atajos_button = ttk.Button(
+            card, text="⭐ Atajos", bootstyle="success-outline", width=12)
+        self.atajos_button.grid(row=3, column=4, sticky=tk.E,
+                                padx=(10, 0), pady=5)
+
         self.edit_button = ttk.Button(
             card, text="Editar", bootstyle="warning", width=12)
         self.edit_button.grid(row=2, column=3, sticky=tk.E,
@@ -111,38 +117,6 @@ class SaleForm(ttk.Frame):
 
         card.columnconfigure(0, weight=1)
         card.columnconfigure(1, weight=0)
-
-        # ===== Atajos: botones de los productos que se pasan seguido =====
-        atajos_head = ttk.Frame(self)
-        atajos_head.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(atajos_head, text="⭐ Atajos",
-                  font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
-        self.atajos_hint = ttk.Label(
-            atajos_head, text="", font=("Segoe UI", 12),
-            foreground="#566573")
-        self.atajos_hint.pack(side=tk.LEFT, padx=12)
-        # Con más de 12 atajos se muestran de a páginas
-        self.atajos_pag_frame = ttk.Frame(atajos_head)
-        self._atajos_lista = []
-        self._atajos_pag = 0
-        ttk.Button(self.atajos_pag_frame, text="◀", width=3,
-                   bootstyle="secondary-outline",
-                   command=lambda: self._cambiar_pagina_atajos(-1)
-                   ).pack(side=tk.LEFT)
-        self.atajos_pag_label = ttk.Label(
-            self.atajos_pag_frame, text="", font=("Segoe UI", 13, "bold"))
-        self.atajos_pag_label.pack(side=tk.LEFT, padx=8)
-        ttk.Button(self.atajos_pag_frame, text="▶", width=3,
-                   bootstyle="secondary-outline",
-                   command=lambda: self._cambiar_pagina_atajos(1)
-                   ).pack(side=tk.LEFT)
-        self.editar_atajos_button = ttk.Button(
-            atajos_head, text="⚙ Elegir atajos", bootstyle="secondary-outline",
-            command=lambda: self.event_generate("<<EditarAtajos>>"))
-        self.editar_atajos_button.pack(side=tk.RIGHT)
-        self.atajos_frame = ttk.Frame(self)
-        self.atajos_frame.pack(fill=tk.X, pady=(0, 8))
-        self.atajos_botones = []
 
         # Productos seleccionados
         prod_sel_label = ttk.Label(
@@ -294,7 +268,8 @@ class SaleForm(ttk.Frame):
             self,
             text="⌨  ↑ ↓ elegir producto del carrito  ·  F2 editar  ·  "
                  "Supr quitar  ·  F10 Varios  ·  F5 vaciar  ·  Ctrl+1/2/3 "
-                 "cambiar de venta  ·  Alt+1…9 atajos",
+                 "cambiar de venta  ·  escribir el número de un atajo "
+                 "agrega ese producto",
             font=("Segoe UI", 13), foreground="#566573"
         ).pack(anchor=tk.W, pady=(6, 0))
 
@@ -315,78 +290,10 @@ class SaleForm(ttk.Frame):
         self.bind_all('<F10>', self._on_f10_pressed)
         # F5 para vaciar la venta en curso (carrito) de una
         self.bind_all('<F5>', self._on_f5_pressed)
-        # Alt+1…9 agregan el producto del atajo correspondiente
-        for i in range(9):
-            self.bind_all(f'<Alt-Key-{i + 1}>',
-                          lambda e, idx=i: self._on_atajo_key(idx))
         # Ctrl+1/2/3 para cambiar entre las ventas en curso
         for i in range(3):
             self.bind_all(f'<Control-Key-{i + 1}>',
                           lambda e, idx=i: self._on_switch_slot_shortcut(idx))
-
-    ATAJOS_POR_FILA = 6
-    ATAJOS_POR_PAGINA = 12
-
-    def set_atajos(self, productos: list) -> None:
-        """Guarda los atajos y dibuja la página que se está viendo."""
-        self._atajos_lista = list(productos)
-        self._atajos_pag = min(
-            self._atajos_pag, max(0, self._paginas_atajos() - 1))
-        self._dibujar_atajos()
-
-    def _paginas_atajos(self) -> int:
-        n = len(self._atajos_lista)
-        return max(1, -(-n // self.ATAJOS_POR_PAGINA))
-
-    def _cambiar_pagina_atajos(self, delta: int) -> None:
-        self._atajos_pag = (self._atajos_pag + delta) % self._paginas_atajos()
-        self._dibujar_atajos()
-
-    def _dibujar_atajos(self) -> None:
-        for b in self.atajos_botones:
-            b.destroy()
-        self.atajos_botones = []
-        for c in range(self.ATAJOS_POR_FILA):
-            self.atajos_frame.columnconfigure(c, weight=1, uniform="atajo")
-        productos = self._atajos_lista
-        if not productos:
-            self.atajos_pag_frame.pack_forget()
-            self.atajos_hint.configure(
-                text="Todavía no hay: tocá «Elegir atajos» y poné los "
-                     "productos que más vendés.")
-            return
-        paginas = self._paginas_atajos()
-        if paginas > 1:
-            self.atajos_pag_frame.pack(side=tk.RIGHT, padx=(0, 12))
-            self.atajos_pag_label.configure(
-                text=f"Página {self._atajos_pag + 1} de {paginas}")
-        else:
-            self.atajos_pag_frame.pack_forget()
-        self.atajos_hint.configure(
-            text="Tocá un botón para agregarlo (o Alt + el número).")
-        base = self._atajos_pag * self.ATAJOS_POR_PAGINA
-        for n, p in enumerate(
-                productos[base:base + self.ATAJOS_POR_PAGINA]):
-            nombre = p['name'] if len(p['name']) <= 22 else p['name'][:21] + "…"
-            precio = monto(p['price']) + ("/kg" if p['unidad'] == 'kg' else "")
-            tecla = f"{n + 1}" if n < 9 else "·"
-            idx = base + n
-            btn = ttk.Button(
-                self.atajos_frame, text=f"{tecla}  {nombre}\n{precio}",
-                bootstyle="info",
-                command=lambda i=idx: self.event_generate(f"<<Atajo{i}>>"))
-            btn.grid(row=n // self.ATAJOS_POR_FILA,
-                     column=n % self.ATAJOS_POR_FILA,
-                     sticky=tk.EW, padx=3, pady=3, ipady=6)
-            self.atajos_botones.append(btn)
-
-    def _on_atajo_key(self, indice: int):
-        """Alt+1…9: agrega el producto de ese botón en la página que se ve,
-        solo si se está en Ventas."""
-        if self.winfo_ismapped() and indice < len(self.atajos_botones):
-            self.event_generate(
-                f"<<Atajo{self._atajos_pag * self.ATAJOS_POR_PAGINA + indice}>>")
-        return "break"
 
     def _mover_seleccion(self, delta: int) -> str:
         """Mueve la selección del carrito con las flechas arriba/abajo."""

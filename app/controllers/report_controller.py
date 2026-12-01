@@ -55,10 +55,13 @@ class ReportController:
         """Cálculo general entre dos fechas (ver Database.get_resumen_periodo)."""
         return self.db.get_resumen_periodo(desde, hasta)
 
-    def export_period_summary_to_excel(self, desde: str, hasta: str) -> None:
-        """Exporta a Excel el resumen del período elegido."""
+    def export_period_summary_to_excel(self, desde: str, hasta: str,
+                                       top: int = 20) -> None:
+        """Exporta a Excel el resumen del período elegido, con los `top`
+        productos más vendidos."""
         try:
             resumen = self.db.get_resumen_periodo(desde, hasta)
+            resumen['productos'] = resumen['productos'][:top]
             filename = self.export_service.export_period_summary_to_excel(
                 desde, hasta, resumen)
             if messagebox.askyesno(
