@@ -1,7 +1,7 @@
 import calendar
 import sqlite3
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from .product import Product
 from config import DB_PATH
 from app.utils import texto_cantidad
@@ -152,6 +152,16 @@ class Database:
                 product_id INTEGER NOT NULL,
                 PRIMARY KEY (grupo_id, product_id),
                 FOREIGN KEY (grupo_id) REFERENCES grupos_producto(id),
+                FOREIGN KEY (product_id) REFERENCES products(id)
+            )
+        ''')
+
+        # Atajos de Ventas: productos que se pasan seguido, en el orden en
+        # que aparecen los botones (posición 1, 2, 3...)
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS atajos_productos (
+                posicion INTEGER PRIMARY KEY,
+                product_id INTEGER NOT NULL,
                 FOREIGN KEY (product_id) REFERENCES products(id)
             )
         ''')
@@ -1322,6 +1332,42 @@ class Database:
                 "INSERT INTO grupo_producto_items (grupo_id, product_id) "
                 "VALUES (?, ?)", (grupo_id, pid))
         self.connection.commit()
+
+    # ===== Atajos de productos (botones rápidos en Ventas) =====
+
+    MAX_ATAJOS = 100
+
+    def get_atajos(self) -> list:
+        """Productos de los botones de atajo, en orden (los archivados no
+        aparecen)."""
+        return self.execute_query(
+            """SELECT p.id, p.barcode, p.name, p.price, p.unidad
+               FROM atajos_productos a JOIN products p ON p.id = a.product_id
+               WHERE p.archivado = 0 ORDER BY a.posicion""")
+
+    def set_atajos(self, product_ids: list) -> None:
+        """Deja los atajos exactamente con esos productos, en ese orden."""
+        ids = list(dict.fromkeys(int(i) for i in product_ids))[:self.MAX_ATAJOS]
+        self.cursor.execute("DELETE FROM atajos_productos")
+        for pos, pid in enumerate(ids, start=1):
+            self.cursor.execute(
+                "INSERT INTO atajos_productos (posicion, product_id) "
+                "VALUES (?, ?)", (pos, pid))
+        self.connection.commit()
+
+    def get_mas_vendidos(self, limite: int = 12, dias: int = 90) -> list:
+        """Los productos que más veces se vendieron en los últimos `dias`
+        días (sin los artículos 'Varios'), el más vendido primero."""
+        desde = (datetime.now() - timedelta(days=dias)).strftime('%Y-%m-%d')
+        return self.execute_query(
+            """SELECT p.id, p.barcode, p.name, p.price, p.stock, p.unidad
+               FROM sale_details sd
+               JOIN sales s ON s.id = sd.sale_id
+               JOIN products p ON p.id = sd.product_id
+               WHERE s.status = 'active' AND substr(s.date, 1, 10) >= ?
+                 AND p.barcode NOT LIKE 'VAR%' AND p.archivado = 0
+               GROUP BY p.id ORDER BY COUNT(*) DESC, p.name LIMIT ?""",
+            (desde, limite))
 
     def get_ventas_productos(self, product_ids: list, desde: str, hasta: str):
         """Igual que get_ventas_grupo pero para una lista de productos

@@ -43,8 +43,10 @@ class SaleController:
         # mostrador): cada una guarda su propio carrito por separado.
         self.active_slot = 0
         self.slots = [{'items': [], 'temp_stock': {}} for _ in range(3)]
+        self.atajos = []
         self._connect_events()
         self._refresh_slot_buttons()
+        self.cargar_atajos()
 
     def _connect_events(self):
         self.sale_form.add_button.configure(command=self.add_item)
@@ -74,12 +76,39 @@ class SaleController:
         # Conectar evento de registro rápido de producto no encontrado
         self.sale_form.bind(
             "<<RegisterProduct>>", lambda e: self.register_product())
+        # Atajos de productos (botones y Alt+1…9)
+        for i in range(self.db.MAX_ATAJOS):
+            self.sale_form.bind(
+                f"<<Atajo{i}>>", lambda e, idx=i: self.agregar_atajo(idx))
+        self.sale_form.bind(
+            "<<EditarAtajos>>", lambda e: self.editar_atajos())
         # Conectar pestañas y atajos (Ctrl+1/2/3) para cambiar de venta
         for i, btn in enumerate(self.sale_form.slot_buttons):
             btn.configure(command=lambda idx=i: self.switch_slot(idx))
         for i in range(3):
             self.sale_form.bind(
                 f"<<SwitchSlot{i}>>", lambda e, idx=i: self.switch_slot(idx))
+
+    def cargar_atajos(self) -> None:
+        """Lee los atajos guardados y dibuja los botones."""
+        self.atajos = [dict(p) for p in self.db.get_atajos()]
+        self.sale_form.set_atajos(self.atajos)
+
+    def editar_atajos(self) -> None:
+        from ..views.atajos_dialog import show_atajos_dialog
+        if show_atajos_dialog(self.sale_form.winfo_toplevel()):
+            self.cargar_atajos()
+
+    def agregar_atajo(self, indice: int) -> None:
+        """Agrega a la venta el producto del atajo, igual que si se hubiera
+        escaneado su código: por unidad suma 1 (o la cantidad que ya esté
+        escrita) y por peso pregunta los kilos o los pesos."""
+        if indice >= len(self.atajos):
+            return
+        producto = self.atajos[indice]
+        self.sale_form.barcode_entry.delete(0, 'end')
+        self.sale_form.barcode_entry.insert(0, producto['barcode'])
+        self.add_item()
 
     def _on_select_item(self, event) -> None:
         """Maneja el evento cuando se selecciona un item en la tabla.
