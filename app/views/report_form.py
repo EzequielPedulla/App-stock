@@ -241,18 +241,18 @@ class ReportForm(ttk.Frame):
         self.horas_flojas_tree = tabla_horas(
             "Horas en que menos se vende (con el local abierto)", "#c0392b")
 
-        # Pestaña 3: qué se vende (los más vendidos; se elige cuántos, hasta 100)
+        # Pestaña 3: qué se vende (los más vendidos; se elige cuántos, hasta 15)
         tab_prod = nueva_tab('top', "🛒 Más vendidos")
         fila_n = ttk.Frame(tab_prod)
         fila_n.pack(fill=X, pady=(0, 6))
         ttk.Label(fila_n, text="Mostrar los", font=("Segoe UI", 14)
                   ).pack(side=LEFT, padx=(0, 6))
-        self._top_var = tk.StringVar(value="20")
+        self._top_var = tk.StringVar(value="15")
         self.top_spin = ttk.Spinbox(
-            fila_n, from_=1, to=100, width=5, textvariable=self._top_var,
+            fila_n, from_=1, to=15, width=5, textvariable=self._top_var,
             font=("Segoe UI", 14), command=self._refrescar_top)
         self.top_spin.pack(side=LEFT)
-        ttk.Label(fila_n, text="más vendidos (hasta 100)",
+        ttk.Label(fila_n, text="más vendidos (hasta 15)",
                   font=("Segoe UI", 14)).pack(side=LEFT, padx=(6, 0))
         for ev in ('<KeyRelease>', '<Return>', '<FocusOut>'):
             self.top_spin.bind(ev, lambda e: self._refrescar_top())
@@ -261,7 +261,7 @@ class ReportForm(ttk.Frame):
         fila_top.pack(fill=X)
         self.periodo_prod_tree = ttk.Treeview(
             fila_top, columns=("puesto", "producto", "unidades", "monto", "pct"),
-            show="headings", height=10, style="Compacto.Treeview")
+            show="headings", height=15, style="Compacto.Treeview")
         for col, texto, ancho, anchor in (
                 ("puesto", "#", 50, "center"), ("producto", "Producto", 330, "w"),
                 ("unidades", "Unidades", 110, "center"),
@@ -513,11 +513,11 @@ class ReportForm(ttk.Frame):
                     cantidad(h['ventas_por_dia']), self._txt_pct(h['pct'])))
 
     def _top_n(self) -> int:
-        """Cuántos productos mostrar (1 a 100; 20 si lo escrito no sirve)."""
+        """Cuántos productos mostrar (1 a 15; 15 si lo escrito no sirve)."""
         try:
-            return max(1, min(100, int(self._top_var.get())))
+            return max(1, min(15, int(self._top_var.get())))
         except ValueError:
-            return 20
+            return 15
 
     def _refrescar_top(self) -> None:
         if self._ultimo_resumen is not None:

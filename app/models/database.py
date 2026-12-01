@@ -1154,7 +1154,7 @@ class Database:
                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
                GROUP BY p.id, p.name
                ORDER BY cantidad DESC, monto DESC
-               LIMIT 100""", rango)
+               LIMIT 15""", rango)
         # Lo vendido como "Varios" (sin producto cargado) no se puede
         # ranquear: se informa aparte, con su peso en el total vendido.
         detalle = self.execute_query(

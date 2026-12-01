@@ -56,7 +56,7 @@ class ReportController:
         return self.db.get_resumen_periodo(desde, hasta)
 
     def export_period_summary_to_excel(self, desde: str, hasta: str,
-                                       top: int = 20) -> None:
+                                       top: int = 15) -> None:
         """Exporta a Excel el resumen del período elegido, con los `top`
         productos más vendidos."""
         try:

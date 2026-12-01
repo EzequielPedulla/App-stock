@@ -99,7 +99,7 @@ class SaleForm(ttk.Frame):
 
         # Atajos: números cortos que valen como un código de barras
         self.atajos_button = ttk.Button(
-            card, text="⭐ Atajos", bootstyle="success-outline", width=12)
+            card, text="Atajos", bootstyle="success-outline", width=12)
         self.atajos_button.grid(row=3, column=4, sticky=tk.E,
                                 padx=(10, 0), pady=5)
 

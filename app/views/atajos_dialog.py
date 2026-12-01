@@ -32,7 +32,7 @@ def show_atajos_dialog(parent) -> bool:
 
     main = ttk.Frame(dialog, padding=18)
     main.pack(fill=BOTH, expand=True)
-    ttk.Label(main, text="⭐ Atajos de productos",
+    ttk.Label(main, text="Atajos de productos",
               font=("Segoe UI", 20, "bold")).pack(anchor=W)
     ttk.Label(main, text="Ponele un número corto a los productos que pasás "
                          "seguido. Después, en Ventas, escribí ese número en "
@@ -57,12 +57,14 @@ def show_atajos_dialog(parent) -> bool:
     cuenta = ttk.Label(izq, text="", font=("Segoe UI", 12),
                        foreground="#566573")
     cuenta.pack(anchor=W)
-    res = ttk.Treeview(izq, columns=("nombre", "precio"), show="headings",
-                       selectmode="browse", height=14)
+    res = ttk.Treeview(izq, columns=("nombre", "codigo", "precio"),
+                       show="headings", selectmode="browse", height=14)
     res.heading("nombre", text="Producto", anchor="center")
+    res.heading("codigo", text="Código de barras", anchor="center")
     res.heading("precio", text="Precio", anchor="center")
-    res.column("nombre", width=330, anchor="w")
-    res.column("precio", width=110, anchor="center")
+    res.column("nombre", width=250, anchor="w")
+    res.column("codigo", width=130, anchor="center")
+    res.column("precio", width=90, anchor="center")
     res.pack(fill=BOTH, expand=True)
     resultados = {}
 
@@ -79,14 +81,16 @@ def show_atajos_dialog(parent) -> bool:
     der.pack(side=LEFT, fill=BOTH, expand=True)
     total = ttk.Label(der, text="", font=("Segoe UI", 15, "bold"))
     total.pack(anchor=W, pady=(0, 30))
-    lista = ttk.Treeview(der, columns=("n", "nombre", "precio"),
+    lista = ttk.Treeview(der, columns=("n", "nombre", "codigo", "precio"),
                          show="headings", selectmode="browse", height=14)
     lista.heading("n", text="Número", anchor="center")
     lista.heading("nombre", text="Producto", anchor="center")
+    lista.heading("codigo", text="Código de barras", anchor="center")
     lista.heading("precio", text="Precio", anchor="center")
-    lista.column("n", width=80, anchor="center")
-    lista.column("nombre", width=290, anchor="w")
-    lista.column("precio", width=110, anchor="center")
+    lista.column("n", width=70, anchor="center")
+    lista.column("nombre", width=210, anchor="w")
+    lista.column("codigo", width=130, anchor="center")
+    lista.column("precio", width=90, anchor="center")
     lista.pack(fill=BOTH, expand=True)
 
     def proximo_libre() -> str:
@@ -112,7 +116,7 @@ def show_atajos_dialog(parent) -> bool:
         for p in productos:
             resultados[str(p['id'])] = dict(p)
             res.insert('', END, iid=str(p['id']),
-                       values=(p['name'], _precio(p)),
+                       values=(p['name'], p['barcode'], _precio(p)),
                        tags=('ya',) if p['id'] in con_numero else ())
         cuenta.configure(text="Sin resultados." if not productos
                          else f"{len(productos)} resultados")
@@ -124,7 +128,7 @@ def show_atajos_dialog(parent) -> bool:
         for c in sorted(asignados, key=int):
             a = asignados[c]
             lista.insert('', END, iid=c,
-                         values=(c, a['name'], _precio(a)))
+                         values=(c, a['name'], a['barcode'], _precio(a)))
         total.configure(text=f"{len(asignados)} atajos")
         if seleccionar in lista.get_children():
             lista.selection_set(seleccionar)
@@ -203,15 +207,15 @@ def show_atajos_dialog(parent) -> bool:
         return "break"
 
     def sugerir():
-        top = [dict(p) for p in db.get_mas_vendidos(12)]
+        top = [dict(p) for p in db.get_mas_vendidos(15)]
         if not top:
             messagebox.showinfo(
                 "Atajos", "Todavía no hay ventas para sugerir.", parent=dialog)
             return
         if asignados and not messagebox.askyesno(
-                "Sugerir", "Esto reemplaza los atajos de acá por los 12 "
+                "Sugerir", "Esto reemplaza los atajos de acá por los 15 "
                 "productos más vendidos de los últimos 90 días, numerados "
-                "del 1 al 12. ¿Seguir?", parent=dialog):
+                "del 1 al 15. ¿Seguir?", parent=dialog):
             return
         asignados.clear()
         for n, p in enumerate(top, start=1):
@@ -236,7 +240,7 @@ def show_atajos_dialog(parent) -> bool:
                command=cambiar_numero).pack(pady=(0, 6))
     ttk.Button(medio, text="◀ Quitar", bootstyle="warning-outline", width=16,
                command=quitar).pack(pady=(0, 24))
-    ttk.Button(medio, text="✨ Sugerir los\n12 más vendidos", width=16,
+    ttk.Button(medio, text="Sugerir los\n15 más vendidos", width=16,
                bootstyle="info-outline", command=sugerir).pack()
     ttk.Label(medio, text="(últimos 90 días)", font=("Segoe UI", 11),
               foreground="#566573").pack()

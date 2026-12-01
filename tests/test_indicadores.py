@@ -123,9 +123,8 @@ def test_top_productos_no_cuenta_varios_y_calcula_su_peso(db):
     assert top['filas'][1]['pct'] == pytest.approx(3000 / 5500 * 100)
 
 
-def test_el_top_llega_hasta_100_productos(db):
-    """La base trae hasta 100 productos (la pantalla muestra los que se
-    elijan, 20 por defecto) y siempre el de más unidades primero."""
+def test_el_top_llega_hasta_15_productos(db):
+    """El top trae como máximo 15 productos, el de más unidades primero."""
     detalles = []
     for i in range(120):
         db.add_product(Product(f'P{i}', f'PRODUCTO {i}', 100.0))
@@ -133,7 +132,7 @@ def test_el_top_llega_hasta_100_productos(db):
     _venta(db, '2026-10-01 10:00:00', 1.0, detalles=detalles)
     r = db.get_resumen_periodo('2026-10-01', '2026-10-01')
     top = ind.top_productos(r)
-    assert len(top['filas']) == 100
+    assert len(top['filas']) == 15
     assert top['filas'][0]['producto'] == 'PRODUCTO 119'   # el de más unidades
 
 
