@@ -34,6 +34,8 @@ class CajaController:
             command=self.eliminar_movimiento)
         self.caja_form.tree.bind(
             '<Double-1>', lambda e: self.editar_movimiento_seleccionado())
+        self.caja_form.editar_movimiento_button.configure(
+            command=lambda: self.editar_movimiento_seleccionado(avisar=True))
         self.caja_form.dia_anterior_button.configure(
             command=self.ir_dia_anterior)
         self.caja_form.dia_siguiente_button.configure(
@@ -276,6 +278,28 @@ class CajaController:
             messagebox.showerror("Error", "Ingresá un monto válido")
             return
 
+        # Gasto dividido: una parte en efectivo y el resto por transferencia;
+        # cada parte queda como su propio gasto (igual que en Pedidos).
+        if data['tipo'] == 'gasto' and data['forma_pago'] == 'dividido':
+            try:
+                efectivo = numero_monto(data.get('efectivo_parte') or "0")
+            except ValueError:
+                efectivo = -1
+            if efectivo <= 0 or efectivo >= monto:
+                messagebox.showerror(
+                    "Error", "Poné cuánto se pagó en efectivo: tiene que ser "
+                             "más que 0 y menos que el total. El resto se "
+                             "anota como transferencia.")
+                return
+            self.db.add_caja_movimiento(
+                self.sesion['id'], 'gasto', descripcion, efectivo, 'efectivo')
+            self.db.add_caja_movimiento(
+                self.sesion['id'], 'gasto', descripcion,
+                round(monto - efectivo, 2), 'transferencia')
+            self.caja_form.clear_movimiento_fields()
+            self.refresh()
+            return
+
         # La forma de pago aplica a gastos y cobros (retiro y bolsillo
         # siempre son "no efectivo desde la caja" o "efectivo",
         # respectivamente, por definición; el ingreso también queda fijo
@@ -289,11 +313,15 @@ class CajaController:
         self.caja_form.clear_movimiento_fields()
         self.refresh()
 
-    def editar_movimiento_seleccionado(self) -> None:
+    def editar_movimiento_seleccionado(self, avisar: bool = False) -> None:
         if not self._puede_editar():
             return
         selected = self.caja_form.tree.selection()
         if not selected:
+            if avisar:
+                messagebox.showinfo(
+                    "Editar", "Primero tocá el gasto que querés modificar "
+                              "en la lista.")
             return
         movimiento_id = int(selected[0])
         movimientos = self.db.get_caja_movimientos(self.sesion['id'])
@@ -307,9 +335,18 @@ class CajaController:
 
     def _guardar_edicion_movimiento(
             self, movimiento_id: int, descripcion: str, monto: float,
-            forma_pago: str) -> None:
-        self.db.update_caja_movimiento(
-            movimiento_id, descripcion, monto, forma_pago)
+            forma_pago: str, efectivo: float = None) -> None:
+        if forma_pago == 'dividido':
+            # Este movimiento queda con la parte en efectivo y el resto se
+            # anota como otro gasto por transferencia (igual que al cargarlo).
+            self.db.update_caja_movimiento(
+                movimiento_id, descripcion, efectivo, 'efectivo')
+            self.db.add_caja_movimiento(
+                self.sesion['id'], 'gasto', descripcion,
+                round(monto - efectivo, 2), 'transferencia')
+        else:
+            self.db.update_caja_movimiento(
+                movimiento_id, descripcion, monto, forma_pago)
         self.refresh()
 
     def eliminar_movimiento(self) -> None:

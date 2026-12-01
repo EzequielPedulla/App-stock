@@ -8,6 +8,7 @@ from tkinter import messagebox
 
 from ..utils import texto_dia
 from .cliente_dialogs import _centrar, parse_monto, confirmar_enter
+from .rango_calendario import boton_fecha
 
 
 FORMAS_PAGO = {'efectivo': 'Efectivo', 'transferencia': 'Transferencia',
@@ -208,13 +209,9 @@ class PedidosForm(ttk.Frame):
     # ----- diálogos -----
 
     def _fecha_entry(self, parent, var, fecha: date):
-        """Campo de fecha con calendario (en español, semana desde lunes)."""
-        entry = ttk.DateEntry(parent, dateformat='%d/%m/%Y', width=11,
-                              bootstyle="primary", firstweekday=0)
-        entry.entry.configure(textvariable=var, font=("Segoe UI", 16))
-        entry.entry.delete(0, 'end')
-        entry.entry.insert(0, fecha.strftime('%d/%m/%Y'))
-        return entry
+        """Fecha con calendario (botón que abre el selector de días)."""
+        var.set(fecha.strftime('%d/%m/%Y'))
+        return boton_fecha(parent, var)
 
     def show_pedido_dialog(self, proveedores: list, pedido, on_save) -> None:
         """Alta o edición de un pedido: proveedor (se elige o se escribe uno

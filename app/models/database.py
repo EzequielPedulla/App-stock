@@ -1362,6 +1362,24 @@ class Database:
                 GROUP BY p.id ORDER BY cantidad DESC""", (*ids, desde, hasta))
         return filas, abiertos, unidad, desglose
 
+    def get_ventas_productos_por_dia(self, product_ids: list, desde: str,
+                                     hasta: str) -> list:
+        """Lo vendido de cada producto en cada día (ventas activas):
+        [{'dia', 'product_id', 'cantidad'}]. Sirve para dividir cada barra
+        del gráfico por producto."""
+        ids = list(dict.fromkeys(int(i) for i in product_ids))
+        if not ids:
+            return []
+        marcas = ",".join("?" for _ in ids)
+        return self.execute_query(
+            f"""SELECT substr(s.date, 1, 10) AS dia, sd.product_id,
+                       SUM(sd.quantity) AS cantidad
+                FROM sale_details sd JOIN sales s ON s.id = sd.sale_id
+                WHERE sd.product_id IN ({marcas}) AND s.status = 'active'
+                  AND substr(s.date, 1, 10) BETWEEN ? AND ?
+                GROUP BY dia, sd.product_id ORDER BY dia""",
+            (*ids, desde, hasta))
+
     def get_ventas_grupo(self, grupo_id: int, desde: str, hasta: str):
         """Lo vendido de un grupo por día (ventas activas, `desde` y
         `hasta` en YYYY-MM-DD, ambos incluidos) y los días con alguna venta

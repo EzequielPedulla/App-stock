@@ -222,7 +222,8 @@ class CajaForm(ttk.Frame):
         self.forma_pago_buttons = {}
         for forma, label in (('efectivo', 'Efectivo (caja)'),
                              ('transferencia', 'Transferencia'),
-                             ('posnet', 'Posnet')):
+                             ('posnet', 'Posnet'),
+                             ('dividido', 'Dividido')):
             btn = ttk.Button(
                 self.forma_pago_row, text=label, width=15,
                 bootstyle="primary" if forma == 'efectivo' else "secondary",
@@ -237,6 +238,19 @@ class CajaForm(ttk.Frame):
         form_row = self.mov_form_row = ttk.Frame(mov_card)
         form_row.pack(fill=X)
 
+        # Gasto dividido: cuánto salió del cajón; el resto fue transferencia.
+        # Cada parte queda como su propio gasto (igual que en Pedidos).
+        self.dividido_row = ttk.Frame(mov_card)
+        ttk.Label(self.dividido_row, text="De ese total, en efectivo:",
+                  font=("Segoe UI", 14)).pack(side=LEFT, padx=(0, 8))
+        self.efectivo_parte_entry = ttk.Entry(
+            self.dividido_row, font=("Segoe UI", 15), width=12)
+        self.efectivo_parte_entry.pack(side=LEFT, padx=(0, 14))
+        self.resto_label = ttk.Label(
+            self.dividido_row, text="", font=("Segoe UI", 14, "bold"),
+            foreground="#566573")
+        self.resto_label.pack(side=LEFT)
+
         self.descripcion_label = ttk.Label(
             form_row, text="Descripción:", font=("Segoe UI", 15))
         self.descripcion_label.grid(row=0, column=0, sticky=W)
@@ -247,6 +261,8 @@ class CajaForm(ttk.Frame):
             row=0, column=1, sticky=W)
         self.monto_entry = ttk.Entry(form_row, font=("Segoe UI", 15), width=15)
         self.monto_entry.grid(row=1, column=1, sticky=EW, padx=(0, 10))
+        for e in (self.monto_entry, self.efectivo_parte_entry):
+            e.bind('<KeyRelease>', lambda ev: self._actualizar_resto())
 
         self.agregar_movimiento_button = ttk.Button(
             form_row, text="Agregar", bootstyle="success", width=12)
@@ -267,6 +283,14 @@ class CajaForm(ttk.Frame):
             movimientos_header, text="🗑 Eliminar seleccionado",
             bootstyle="danger-outline", width=20)
         self.eliminar_movimiento_button.pack(side=RIGHT)
+
+        self.editar_movimiento_button = ttk.Button(
+            movimientos_header, text="✏ Editar seleccionado",
+            bootstyle="primary-outline", width=20)
+        self.editar_movimiento_button.pack(side=RIGHT, padx=(0, 8))
+        ttk.Label(movimientos_header, text="(o doble clic en el movimiento)",
+                  font=("Segoe UI", 12), foreground="#566573"
+                  ).pack(side=RIGHT, padx=(0, 10))
 
         table_frame = ttk.Frame(self, bootstyle="light", padding=10)
         table_frame.pack(fill=BOTH, expand=True)
@@ -332,18 +356,25 @@ class CajaForm(ttk.Frame):
             if tipo == 'cobro':
                 self.forma_pago_pregunta_label.configure(
                     text="¿Cómo pagó el cliente?")
+                self.forma_pago_buttons['dividido'].pack_forget()
                 self.forma_pago_buttons['posnet'].pack(
                     side=LEFT, padx=(0, 5))
+                # Un cobro no se divide
+                if self.forma_pago_seleccionada == 'dividido':
+                    self._select_forma_pago('efectivo')
             else:
                 self.forma_pago_pregunta_label.configure(
                     text="¿Cómo se pagó este gasto?")
                 self.forma_pago_buttons['posnet'].pack_forget()
+                self.forma_pago_buttons['dividido'].pack(
+                    side=LEFT, padx=(0, 5))
                 # Un gasto no se paga con posnet; si había quedado
                 # seleccionado de un cobro anterior, se vuelve a efectivo.
                 if self.forma_pago_seleccionada == 'posnet':
                     self._select_forma_pago('efectivo')
         else:
             self.forma_pago_row.pack_forget()
+        self._mostrar_dividido()
 
         # El retiro no necesita descripción (siempre es "Retiro"): solo se
         # pide el monto.
@@ -359,6 +390,35 @@ class CajaForm(ttk.Frame):
         self.forma_pago_seleccionada = forma
         for f, btn in self.forma_pago_buttons.items():
             btn.configure(bootstyle="primary" if f == forma else "secondary")
+        self._mostrar_dividido()
+
+    def _mostrar_dividido(self) -> None:
+        """El campo de "cuánto en efectivo" solo aparece en un gasto dividido."""
+        if (self.tipo_seleccionado == 'gasto'
+                and self.forma_pago_seleccionada == 'dividido'):
+            self.dividido_row.pack(fill=X, pady=(0, 10),
+                                   after=self.forma_pago_row)
+            self._actualizar_resto()
+        else:
+            self.dividido_row.pack_forget()
+
+    def _actualizar_resto(self) -> None:
+        """Muestra cuánto del gasto queda por transferencia."""
+        try:
+            total = numero_monto(self.monto_entry.get())
+            efectivo = numero_monto(self.efectivo_parte_entry.get() or "0")
+        except ValueError:
+            self.resto_label.configure(text="")
+            return
+        resto = total - efectivo
+        if resto < 0:
+            self.resto_label.configure(
+                text="⚠ El efectivo es mayor que el total",
+                foreground="#c0392b")
+        else:
+            self.resto_label.configure(
+                text=f"→ por transferencia: ${texto_monto(resto)}",
+                foreground="#566573")
 
     def get_movimiento_data(self) -> dict:
         return {
@@ -366,11 +426,14 @@ class CajaForm(ttk.Frame):
             'monto': self.monto_entry.get().strip(),
             'tipo': self.tipo_seleccionado,
             'forma_pago': self.forma_pago_seleccionada,
+            'efectivo_parte': self.efectivo_parte_entry.get().strip(),
         }
 
     def clear_movimiento_fields(self) -> None:
         self.descripcion_entry.delete(0, 'end')
         self.monto_entry.delete(0, 'end')
+        self.efectivo_parte_entry.delete(0, 'end')
+        self.resto_label.configure(text="")
         self.descripcion_entry.focus()
 
     def load_movimientos(self, movimientos: list) -> None:
@@ -585,7 +648,7 @@ class CajaForm(ttk.Frame):
         cargarlo de nuevo. También se puede eliminar directamente desde acá."""
         dialog = ttk.Toplevel(self)
         dialog.title("Editar movimiento")
-        dialog.geometry("492x482")
+        dialog.geometry("492x560")
         dialog.resizable(False, False)
         dialog.transient(self)
         dialog.grab_set()
@@ -632,11 +695,28 @@ class CajaForm(ttk.Frame):
                 forma['valor'] = f
                 for ff, b in forma_buttons.items():
                     b.configure(bootstyle="primary" if ff == f else "secondary")
+                if f == 'dividido':
+                    div_row.pack(fill=X, pady=(0, 10), after=forma_row)
+                else:
+                    div_row.pack_forget()
+
+            # Gasto dividido: cuánto salió en efectivo; el resto, transferencia
+            div_row = ttk.Frame(main_frame)
+            ttk.Label(div_row, text="En efectivo:",
+                      font=("Segoe UI", 14)).pack(side=LEFT, padx=(0, 8))
+            efectivo_entry = ttk.Entry(div_row, font=("Segoe UI", 15),
+                                       width=12)
+            efectivo_entry.pack(side=LEFT, padx=(0, 10))
+            ttk.Label(div_row, text="el resto va por transferencia",
+                      font=("Segoe UI", 12), foreground="#566573"
+                      ).pack(side=LEFT)
 
             opciones = [('efectivo', 'Efectivo (caja)'),
                         ('transferencia', 'Transferencia')]
             if movimiento['tipo'] == 'cobro':
                 opciones.append(('posnet', 'Posnet'))
+            else:
+                opciones.append(('dividido', 'Dividido'))
 
             for f, label in opciones:
                 btn = ttk.Button(
@@ -661,8 +741,20 @@ class CajaForm(ttk.Frame):
                 descripcion = descripcion_entry.get().strip() or movimiento['descripcion']
             else:
                 descripcion = movimiento['descripcion']
+            efectivo = None
+            if forma['valor'] == 'dividido':
+                try:
+                    efectivo = numero_monto(efectivo_entry.get() or "0")
+                except ValueError:
+                    efectivo = -1
+                if efectivo <= 0 or efectivo >= monto:
+                    messagebox.showerror(
+                        "Error", "Poné cuánto fue en efectivo: tiene que "
+                                 "ser más que 0 y menos que el total.")
+                    return "break"
             dialog.destroy()
-            on_save(movimiento['id'], descripcion, monto, forma['valor'])
+            on_save(movimiento['id'], descripcion, monto, forma['valor'],
+                    efectivo)
             return "break"
 
         def eliminar():

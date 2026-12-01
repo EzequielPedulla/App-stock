@@ -11,6 +11,7 @@ from ..services.indicadores import (
     top_productos)
 from .owner_dialogs import ensure_unlocked
 from .cliente_dialogs import show_cliente_picker
+from .rango_calendario import show_rango_calendario, boton_fecha
 
 METODO_PAGO_LABELS = {
     'efectivo': 'Efectivo',
@@ -67,24 +68,14 @@ class ReportForm(ttk.Frame):
         # --- fechas y atajos ---
         fila = ttk.Frame(card, bootstyle="light")
         fila.pack(fill=X, pady=(0, 12))
-        ttk.Label(fila, text="Desde:", font=("Segoe UI", 16, "bold")
+        ttk.Label(fila, text="Período:", font=("Segoe UI", 16, "bold")
                   ).pack(side=LEFT, padx=(0, 6))
         self._desde_var = tk.StringVar()
-        self.desde_entry = ttk.DateEntry(
-            fila, dateformat='%d/%m/%Y', width=11, bootstyle="primary",
-            firstweekday=0)
-        self.desde_entry.entry.configure(
-            textvariable=self._desde_var, font=("Segoe UI", 16))
-        self.desde_entry.pack(side=LEFT, padx=(0, 18))
-        ttk.Label(fila, text="Hasta:", font=("Segoe UI", 16, "bold")
-                  ).pack(side=LEFT, padx=(0, 6))
         self._hasta_var = tk.StringVar()
-        self.hasta_entry = ttk.DateEntry(
-            fila, dateformat='%d/%m/%Y', width=11, bootstyle="primary",
-            firstweekday=0)
-        self.hasta_entry.entry.configure(
-            textvariable=self._hasta_var, font=("Segoe UI", 16))
-        self.hasta_entry.pack(side=LEFT, padx=(0, 18))
+        self._periodo_txt = tk.StringVar()
+        ttk.Button(fila, textvariable=self._periodo_txt, bootstyle="primary",
+                   command=self._elegir_rango_periodo
+                   ).pack(side=LEFT, padx=(0, 18))
 
         ttk.Button(
             fila, text="📊 Exportar Excel", bootstyle="success",
@@ -344,13 +335,23 @@ class ReportForm(ttk.Frame):
             d1, d2 = hoy.replace(day=1), hoy
         # Se cambia todo junto y se calcula una sola vez al final (si no,
         # cada campo dispararía su propio cálculo con fechas a medias).
+        self._poner_periodo(d1, d2)
+
+    def _poner_periodo(self, d1: date, d2: date) -> None:
         self._periodo_pausa = True
-        for entry, d in ((self.desde_entry.entry, d1),
-                         (self.hasta_entry.entry, d2)):
-            entry.delete(0, 'end')
-            entry.insert(0, d.strftime('%d/%m/%Y'))
+        self._desde_var.set(d1.strftime('%d/%m/%Y'))
+        self._hasta_var.set(d2.strftime('%d/%m/%Y'))
+        self._periodo_txt.set(
+            f"📅  {d1.strftime('%d/%m/%Y')}  →  {d2.strftime('%d/%m/%Y')}")
         self._periodo_pausa = False
         self._actualizar_periodo()
+
+    def _elegir_rango_periodo(self) -> None:
+        hoy = date.today()
+        r = show_rango_calendario(
+            self.winfo_toplevel(), *(self._fechas_periodo() or (hoy, hoy)))
+        if r:
+            self._poner_periodo(*r)
 
     def _actualizar_periodo(self) -> None:
         """Calcula y muestra el resumen del rango de fechas elegido. Con el
@@ -674,14 +675,10 @@ class ReportForm(ttk.Frame):
         ttk.Label(dia_nav_row2, text="📅 Ir directo al día:",
                   font=("Segoe UI", 14, "bold")).pack(side=LEFT, padx=(0, 8))
         self._dia_var = tk.StringVar()
-        self.dia_entry = ttk.DateEntry(
-            dia_nav_row2, dateformat='%d/%m/%Y', width=11, bootstyle="primary",
-            firstweekday=0)
-        self.dia_entry.entry.configure(
-            textvariable=self._dia_var, font=("Segoe UI", 15))
+        self.dia_entry = boton_fecha(
+            dia_nav_row2, self._dia_var, font=("Segoe UI", 15),
+            on_change=self._on_dia_elegido)
         self.dia_entry.pack(side=LEFT)
-        self.dia_entry.bind('<<DateEntrySelected>>', self._on_dia_elegido)
-        self.dia_entry.entry.bind('<Return>', self._on_dia_elegido)
         self.volver_hoy_button = ttk.Button(
             dia_nav_row2, text="Volver a hoy", bootstyle="info", width=12,
             command=self._volver_a_hoy)
